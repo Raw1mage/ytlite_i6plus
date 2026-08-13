@@ -7,7 +7,7 @@ services:
     volumes:
       - /opt/ytlite_v3/postgres_data:/var/lib/postgresql/data
       # Invidious requires specific SQL init scripts from its repo
-      - ./refs/invidious/config/sql:/docker-entrypoint-initdb.d
+      - ../refs/invidious/config/sql:/docker-entrypoint-initdb.d:ro
     environment:
       POSTGRES_DB: invidious
       POSTGRES_USER: kemal
