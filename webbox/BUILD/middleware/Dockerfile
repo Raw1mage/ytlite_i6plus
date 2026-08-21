@@ -3,7 +3,15 @@ FROM python:3.10-slim
 WORKDIR /app
 
 # Install system dependencies
-RUN apt-get update && apt-get install -y curl ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl ffmpeg unzip ca-certificates && rm -rf /var/lib/apt/lists/*
+
+# Install deno (JavaScript runtime required by modern yt-dlp for YouTube JS challenges).
+# Without it yt-dlp warns "No supported JavaScript runtime could be found" and drops formats.
+RUN curl -fsSL -o /tmp/deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip \
+    && unzip -o /tmp/deno.zip -d /usr/local/bin \
+    && chmod +x /usr/local/bin/deno \
+    && rm -f /tmp/deno.zip \
+    && deno --version
 
 # Install Python dependencies
 COPY requirements.txt .

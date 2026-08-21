@@ -1,6 +1,27 @@
 # BR_20260809: docker build 路徑整條壞掉，ytlite image 無法 rebuild
 
-**Status**: OPEN
+**Status**: RESOLVED — 環境層自行恢復，非本 repo 修復
+**Closed**: 2026-08-21 by ses_fde5f28ebffef7IJNaThu9792r（[★]main）
+**Resolution evidence**（2026-08-21 獨立複驗，逐字）：
+- `curl --unix-socket /var/run/docker.sock http://localhost/version` → **200 in 0.024s**（當時是 000 / 8s timeout）
+- 控制組同 socket `/_ping` → 200 in 0.009s
+- `docker build -f BUILD/middleware/Dockerfile -t ytlite-middleware .`（`webbox/` 下，default driver）→ **成功，48.8s**
+- 實際成果：yt-dlp 已從 `2026.3.17` 升到 `2026.08.19`，容器內實測 `docker exec ytlite yt-dlp --version` → `2026.08.19`
+
+`docker buildx ls` 的 `desktop-linux` 仍是 `STATUS=error`（`Cannot load builder
+desktop-linux: protocol not available`），但 `default` driver（BuildKit v0.32.2）
+正常，build 走它即可。所以**本 BR 描述的阻塞已消失**，desktop-linux 那個 builder
+壞掉是殘留噪音，不擋任何事。
+
+⚠ **這條路一恢復，第一次 rebuild 就引爆了另一顆早就埋著的地雷**——見
+`BR_20260821_queue_manager_module_level_create_task_pins_uvicorn.md`。
+本 BR 期間 build 不通，反而讓那顆地雷延後了 3 個月才炸。
+
+---
+
+<details>
+<summary>以下為 2026-08-11 當時的原始 triage 內容（保留供追溯）</summary>
+
 **Triage**: 2026-08-11 by ses_01b36b5ffffeNy0N6OCtYnJm5n ([★]main) — OPEN — 已判定，環境層阻塞（非本 repo 程式碼）
 **Triage evidence**: REPRO：`docker buildx ls` → desktop-linux STATUS=error；`curl --unix-socket /var/run/docker.sock /version` → 000 timeout 8.02s，控制組同 socket `/_ping` → 200 (9ms) ⇒ socket 活著，是 buildx driver 掛住。使用者代價：yt-dlp 釘死 2026.3.17 無法升。
 
