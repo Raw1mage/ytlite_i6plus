@@ -1,6 +1,14 @@
 # BR_20260821: queue_manager 在模組層呼叫 create_task，把 repo 釘死在 uvicorn<0.47
 
-**Status**: OPEN — 已止血未治本
+**Status**: CLOSED — 已治本並生效
+**Closed**: 2026-08-21 by ses_fde5f28ebffef7IJNaThu9792r（[★]main）
+**Fix**: `fc725fa` — `create_task` 移至 FastAPI lifespan startup，`uvicorn<0.47` 鎖已解除
+**Verification（coordinator 獨立複驗，非採信 handler 回報）**：
+- `docker exec ytlite pip show uvicorn` → `Version: 0.52.4`（鎖前為 0.46.0；控制組同管路 `Name:` 計數 1，證明不是抓不到）
+- `restarts=0`，`startup_marker=2`（兩次啟動皆乾淨——證明非僥倭的啟動順序）
+- `no running event loop` 計數 **0**，`Traceback` 計數 0；控制組 `Uvicorn running` 計數 2（非零）
+- 端對端：`POST /api/download` → `status=completed` `error=None`，mp3 落地
+- 驗證檔已刪，同一個 `test -f` 前後由 rc=0 翻轉為 rc=1（證明該檢查有鑑別力），使用者原有 2 個檔完好
 **Severity**: 中——服務目前正常，但**任何一次 rebuild 都會踩到**，且止血手段是把依賴釘在會持續變舊的版本上
 **Filed**: 2026-08-21 by ses_fde5f28ebffef7IJNaThu9792r（[★]main，下載功能修復輪）
 **Owner**: 未指派
@@ -43,7 +51,7 @@ uvicorn==0.46.0 -> OK      uvicorn==0.50.0 -> BROKEN
 之前）建的 `ytlite-middleware:probe` image 也是同樣崩潰、也是 uvicorn 0.52.4。
 只要 rebuild 就會踩到，與這次改了什麼無關。
 
-## 目前的止血（**不是修好**）
+## 止血（已解除，保留供追溯）
 
 `webbox/requirements.txt` 加 `uvicorn<0.47`。服務已恢復，容器內實測
 `uvicorn 0.46.0`、`restarts=0`。
@@ -51,13 +59,19 @@ uvicorn==0.46.0 -> OK      uvicorn==0.50.0 -> BROKEN
 代價：這個 repo 從此釘在一個會越來越舊的 uvicorn 上，且**釘的理由不在程式碼裡**
 ——下一個人看到 `uvicorn<0.47` 不會知道為什麼，只會想拿掉它。
 
-## 正解
+## 正解（已實作於 `fc725fa`）
 
-把 `queue_manager.py:232` 的 `asyncio.create_task(self._worker())` 從 `__init__`
-移出，改到 FastAPI 的 startup event（或 lifespan handler）內執行，讓 worker 在
-確定有 running event loop 時才啟動。修好後即可解除 `uvicorn<0.47`。
+`asyncio.create_task(self._worker())` 從 `QueueManager.__init__` 移出，改成新的
+`start_worker()` 方法，由 FastAPI lifespan startup 呼叫——那是 **running event loop
+由契約保證**的位置，而不是靠某一版 uvicorn 的實作細節偺幸成立。
 
-本輪未修，因為 `queue_manager.py` 不在該輪派工的授權改動範圍內。
+`start_worker()` 回傳三態 `STARTED` / `ALREADY_RUNNING` / `RESTARTED` 而非 boolean：
+雙重啟動意味著兩個 worker 抽同一個 queue，若兩種結果共用一個輸出，那個
+狀況就是静默的。
+
+`asyncio.Queue()` 留在 `__init__`：它 lazily 綁 loop，從來不是問題的一部分。
+
+`uvicorn<0.47` 已解除，回到不釘版本。
 
 ## 歸責
 
