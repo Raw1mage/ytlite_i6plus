@@ -1,5 +1,5 @@
 fastapi
-uvicorn<0.47
+uvicorn
 httpx
 jinja2
 python-multipart

@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException, Depends
 from starlette.background import BackgroundTask
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, FileResponse, StreamingResponse
@@ -29,7 +30,31 @@ class SubscriptionsUnavailable(Exception):
     pass
 
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Start the download worker once the event loop is actually running.
+
+    The worker used to be created inside QueueManager.__init__, which runs at
+    module import time -- i.e. wherever the ASGI server happens to import this
+    file. uvicorn <0.47 imported it from inside the event loop, so it worked;
+    0.47 moved config.load_app() out of the loop and every start died with
+    `RuntimeError: no running event loop` (BR_20260821). Lifespan startup is
+    the point where a running loop is guaranteed by contract rather than by
+    an implementation detail of one server version.
+
+    `queue_manager` is resolved here at call time, not at import time: it is
+    constructed further down this module, long after this function is defined.
+
+    The reason is printed rather than dropped -- if this ever logs anything
+    but STARTED, two workers are draining one queue and that would otherwise
+    be invisible.
+    """
+    task, reason = queue_manager.start_worker()
+    print(f"[Startup] queue worker: {reason}", flush=True)
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 

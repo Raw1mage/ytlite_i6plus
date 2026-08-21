@@ -222,14 +222,42 @@ class QueueManager:
         self.queue = asyncio.Queue()
         self.active_workers = 0
         self.max_workers = 1 # Limit to 1 concurrent download for low spec
+        # The worker task itself is NOT created here -- see start_worker().
+        # asyncio.Queue() above is safe at import time (it binds its loop
+        # lazily on first get/put, not in __init__); asyncio.create_task() is
+        # not, and that difference is the whole of BR_20260821.
+        self._worker_task = None
 
         # Disk is the source of truth: self.jobs is in-memory only and is lost on
         # every restart, so rebuild it from download_dir. Without this, previously
         # downloaded files exist on disk but are invisible in the UI forever.
         self.rescan_download_dir()
 
-        # Start worker
-        asyncio.create_task(self._worker())
+    def start_worker(self):
+        """Create the download worker task. Requires a RUNNING event loop.
+
+        This used to be `asyncio.create_task(self._worker())` at the end of
+        __init__, and main.py builds the QueueManager at module import time --
+        so it rested on a premise that was never written down: that import
+        happens inside a running event loop. uvicorn <0.47 called
+        config.load_app() from inside the loop, so the premise held by
+        accident; 0.47 moved load_app() out of the loop and the import raised
+        `RuntimeError: no running event loop`, putting the container in a
+        restart loop (BR_20260821). The premise is now declared instead of
+        assumed: the caller is FastAPI's lifespan startup, which by definition
+        runs with a loop, so this can never again depend on which uvicorn is
+        installed.
+
+        Idempotent. Returns (task, reason) with a DISTINCT reason per outcome,
+        so "a second call did nothing because one was already running" and "a
+        task was just created" cannot share one output in the log -- a double
+        start would otherwise mean two workers draining one queue, invisibly.
+        """
+        if self._worker_task is not None and not self._worker_task.done():
+            return self._worker_task, 'ALREADY_RUNNING'
+        restarted = self._worker_task is not None
+        self._worker_task = asyncio.create_task(self._worker())
+        return self._worker_task, 'RESTARTED' if restarted else 'STARTED'
 
     def rescan_download_dir(self):
         """Rebuild jobs for files already present in download_dir, as ARCHIVED.
