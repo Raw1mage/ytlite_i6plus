@@ -1,0 +1,648 @@
+{% extends "base.html" %}
+{#
+  AI Studio -- generic visual-AI collection & review workbench.
+  Implements REQ-1 (queue) and REQ-3 (single-keystroke review) of
+  dginfra-cli/plans/pipeline_fall-detection-end2end.
+
+  The topic profile is rendered into `AI_PROFILE` below and drives every label,
+  colour and shortcut on this page. Nothing here hardcodes "fall" -- switching
+  the topic selector re-renders the whole review surface, which is the point of
+  design.md sect. 7.
+#}
+{% block content %}
+<div class="ais-wrap">
+
+    <!-- Header bar: design.md 3.1 (1) -->
+    <div class="ais-header">
+        <div class="ais-title">
+            AI 採集工作台
+            <select id="ais-topic" onchange="aisSwitchTopic(this.value)">
+                {% for p in profiles %}
+                <option value="{{ p.id }}" {% if p.id == topic_id %}selected{% endif %}>{{ p.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="ais-stats" id="ais-stats">
+            <span>待處理影片 <b id="ais-pending-videos">{{ stats.pendingVideos }}</b></span>
+            <span>待審核幀 <b id="ais-pending-frames">{{ stats.pendingFrames }}</b></span>
+            <span>已核定 <b id="ais-approved">{{ stats.approvedSamples }}</b> / {{ stats.minSamplesToTrain }}</span>
+        </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="ais-tabs">
+        <button class="ais-tab active" data-view="collect" onclick="aisShow('collect')">採集佇列</button>
+        <button class="ais-tab" data-view="review" onclick="aisShow('review')">極速審核</button>
+    </div>
+
+    <!-- ============ Collect view: design.md 3.1 (2) ============ -->
+    <div id="ais-view-collect" class="ais-view">
+        <div class="ais-panel">
+            <div class="ais-panel-label">貼上 YouTube 連結一鍵入列</div>
+            <div class="ais-row">
+                <input id="ais-url" type="url" placeholder="https://www.youtube.com/watch?v=..." autocapitalize="off"
+                    autocorrect="off" spellcheck="false">
+                <button class="ais-btn-primary" onclick="aisEnqueueFromInput()">➕ 入列</button>
+            </div>
+            <div id="ais-url-msg" class="ais-msg"></div>
+        </div>
+
+        <div class="ais-panel">
+            <div class="ais-panel-label">推薦搜尋關鍵字</div>
+            <div class="ais-chips" id="ais-keywords"></div>
+        </div>
+
+        <div class="ais-panel">
+            <div class="ais-panel-label">
+                佇列清單
+                <button class="ais-btn-ghost" onclick="aisLoadQueue()">重新整理</button>
+            </div>
+            <div id="ais-queue-list" class="ais-queue-list">
+                <div class="ais-placeholder">載入中…</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============ Review view: design.md 3.1 (3), REQ-3 ============ -->
+    <div id="ais-view-review" class="ais-view" style="display:none;">
+        <div class="ais-review-stage">
+            <div id="ais-frame-box" class="ais-frame-box">
+                <div class="ais-placeholder" id="ais-frame-empty">尚無待審核影格。</div>
+                <img id="ais-frame-img" alt="待審核影格" style="display:none;">
+            </div>
+            <div class="ais-frame-meta">
+                <span id="ais-frame-progress">—</span>
+                <span id="ais-frame-predicted"></span>
+            </div>
+        </div>
+
+        <!-- Shortcut buttons are generated from the profile classes so the
+             keyboard hints and the click targets can never disagree. -->
+        <div class="ais-verdicts" id="ais-verdicts"></div>
+
+        <div class="ais-msg" id="ais-review-msg"></div>
+
+        <!-- Dispatch panel: design.md 3.1 (4). Disabled until the topic's
+             minSamplesToTrain threshold is met -- the negative control in
+             design.md sect. 6 ("空佇列防呆") is that this must NOT be clickable
+             on an empty dataset. -->
+        <div class="ais-panel ais-dispatch">
+            <div class="ais-panel-label">發動訓練</div>
+            <div id="ais-dispatch-hint" class="ais-msg"></div>
+            <button id="ais-train-btn" class="ais-btn-primary" disabled onclick="aisTrain()">
+                🚀 發動 GPU 訓練並自動收回
+            </button>
+        </div>
+    </div>
+</div>
+
+<style>
+    .ais-wrap {
+        padding: 10px;
+        max-width: 900px;
+        margin: 0 auto;
+        color: #eee;
+    }
+
+    .ais-header {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 12px;
+        background: #1e1e1e;
+        border-radius: 8px;
+    }
+
+    .ais-title {
+        font-size: 17px;
+        font-weight: 700;
+    }
+
+    .ais-title select {
+        margin-left: 8px;
+        background: #2a2a2a;
+        color: #eee;
+        border: 1px solid #3a3a3a;
+        border-radius: 6px;
+        padding: 5px 8px;
+        font-size: 14px;
+    }
+
+    .ais-stats {
+        display: flex;
+        gap: 14px;
+        font-size: 13px;
+        color: #aaa;
+    }
+
+    .ais-stats b {
+        color: #3ea6ff;
+        font-size: 15px;
+    }
+
+    .ais-tabs {
+        display: flex;
+        gap: 8px;
+        margin: 12px 0;
+    }
+
+    .ais-tab {
+        flex: 1;
+        padding: 10px;
+        border: none;
+        border-radius: 8px;
+        background: #222;
+        color: #999;
+        font-size: 15px;
+        font-weight: 600;
+    }
+
+    .ais-tab.active {
+        background: #3ea6ff;
+        color: #06121d;
+    }
+
+    .ais-panel {
+        background: #1a1a1a;
+        border: 1px solid #2c2c2c;
+        border-radius: 8px;
+        padding: 12px;
+        margin-bottom: 12px;
+    }
+
+    .ais-panel-label {
+        font-size: 13px;
+        color: #888;
+        margin-bottom: 8px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .ais-row {
+        display: flex;
+        gap: 8px;
+    }
+
+    .ais-row input {
+        flex: 1;
+        min-width: 0;
+        padding: 10px;
+        border-radius: 6px;
+        border: 1px solid #3a3a3a;
+        background: #111;
+        color: #eee;
+        font-size: 15px;
+    }
+
+    .ais-btn-primary {
+        padding: 10px 16px;
+        border: none;
+        border-radius: 6px;
+        background: #3ea6ff;
+        color: #06121d;
+        font-weight: 700;
+        font-size: 15px;
+    }
+
+    .ais-btn-primary:disabled {
+        background: #333;
+        color: #777;
+    }
+
+    .ais-btn-ghost {
+        padding: 4px 10px;
+        border: 1px solid #3a3a3a;
+        border-radius: 14px;
+        background: transparent;
+        color: #aaa;
+        font-size: 12px;
+    }
+
+    .ais-msg {
+        font-size: 13px;
+        margin-top: 8px;
+        min-height: 18px;
+        color: #888;
+    }
+
+    .ais-msg.ok {
+        color: #2ecc71;
+    }
+
+    .ais-msg.err {
+        color: #ff6b6b;
+    }
+
+    .ais-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .ais-chip {
+        padding: 6px 12px;
+        border-radius: 16px;
+        background: #262626;
+        color: #ddd;
+        font-size: 13px;
+        text-decoration: none;
+    }
+
+    .ais-queue-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .ais-queue-item {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        background: #212121;
+        border-radius: 6px;
+        padding: 10px;
+    }
+
+    .ais-queue-item .t {
+        flex: 1;
+        font-size: 14px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .ais-badge {
+        font-size: 11px;
+        padding: 3px 8px;
+        border-radius: 10px;
+        background: #333;
+        color: #bbb;
+        white-space: nowrap;
+    }
+
+    .ais-badge.queued {
+        background: #24405c;
+        color: #8ecbff;
+    }
+
+    .ais-badge.failed {
+        background: #4a2020;
+        color: #ff9b9b;
+    }
+
+    .ais-badge.completed {
+        background: #204a2c;
+        color: #8ff0ac;
+    }
+
+    .ais-placeholder {
+        color: #777;
+        font-size: 13px;
+        text-align: center;
+        padding: 18px;
+    }
+
+    .ais-frame-box {
+        width: 100%;
+        aspect-ratio: 16/9;
+        background: #000;
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+    }
+
+    .ais-frame-box img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+    }
+
+    .ais-frame-meta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        color: #888;
+        padding: 6px 2px 10px;
+    }
+
+    .ais-verdicts {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+
+    .ais-verdict {
+        flex: 1;
+        padding: 14px 6px;
+        border: none;
+        border-radius: 8px;
+        color: #fff;
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.35;
+    }
+
+    .ais-verdict:disabled {
+        opacity: .4;
+    }
+
+    .ais-verdict .k {
+        display: block;
+        font-size: 11px;
+        opacity: .85;
+        font-weight: 500;
+    }
+</style>
+
+<script>
+    // Topic profile + review state. AI_PROFILE is the SSOT for labels,
+    // colours and shortcuts on this page; it comes straight from the server's
+    // TOPIC_PROFILES so the UI cannot offer a label the API would reject.
+    let AI_PROFILE = {{ profile | tojson }};
+    let aisFrames = [];      // current worklist
+    let aisIndex = 0;        // cursor into aisFrames
+    let aisPending = [];     // decisions not yet flushed to the server
+    let aisView = 'collect';
+
+    function aisSetMsg(id, text, kind) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = text;
+        el.className = 'ais-msg' + (kind ? ' ' + kind : '');
+    }
+
+    function aisShow(view) {
+        aisView = view;
+        document.getElementById('ais-view-collect').style.display = view === 'collect' ? '' : 'none';
+        document.getElementById('ais-view-review').style.display = view === 'review' ? '' : 'none';
+        document.querySelectorAll('.ais-tab').forEach(b => {
+            b.classList.toggle('active', b.dataset.view === view);
+        });
+        if (view === 'review') aisLoadFrames();
+    }
+
+    function aisSwitchTopic(topicId) {
+        // Full navigation rather than an in-place swap: the server renders the
+        // initial stats and profile, and a half-swapped page could show one
+        // topic's frames under another topic's labels.
+        window.location.href = '/ai-studio?topic=' + encodeURIComponent(topicId);
+    }
+
+    // ---- collect -------------------------------------------------------
+
+    function aisRenderKeywords() {
+        const box = document.getElementById('ais-keywords');
+        box.innerHTML = '';
+        (AI_PROFILE.searchKeywords || []).forEach(k => {
+            const a = document.createElement('a');
+            a.className = 'ais-chip';
+            a.href = '/search?q=' + encodeURIComponent(k);
+            a.textContent = k;
+            box.appendChild(a);
+        });
+    }
+
+    async function aisEnqueue(videoUrl, title) {
+        const resp = await fetch('/api/v1/ai-studio/queue', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ videoUrl: videoUrl, title: title || '', topicId: AI_PROFILE.id })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            // Surface the server's reason verbatim. "入列失敗" with no detail
+            // would make a rejected URL and a dead backend look identical.
+            throw new Error(data.detail || ('HTTP ' + resp.status));
+        }
+        return data;
+    }
+
+    async function aisEnqueueFromInput() {
+        const input = document.getElementById('ais-url');
+        const url = input.value.trim();
+        if (!url) { aisSetMsg('ais-url-msg', '請先貼上 YouTube 連結。', 'err'); return; }
+        aisSetMsg('ais-url-msg', '入列中…', '');
+        try {
+            const data = await aisEnqueue(url, '');
+            input.value = '';
+            aisSetMsg('ais-url-msg', '已入列：' + data.videoId, 'ok');
+            aisLoadQueue();
+            aisRefreshStats();
+        } catch (e) {
+            aisSetMsg('ais-url-msg', '入列失敗：' + e.message, 'err');
+        }
+    }
+
+    async function aisLoadQueue() {
+        const box = document.getElementById('ais-queue-list');
+        box.innerHTML = '<div class="ais-placeholder">載入中…</div>';
+        try {
+            const resp = await fetch('/api/v1/ai-studio/queue?topic=' + encodeURIComponent(AI_PROFILE.id));
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+            box.innerHTML = '';
+            // 'empty' is the server's explicit discriminator, not an inference
+            // from items.length -- a failed fetch never reaches this branch.
+            if (data.status === 'empty') {
+                box.innerHTML = '<div class="ais-placeholder">佇列為空（查詢成功，確實沒有項目）。</div>';
+                return;
+            }
+            data.items.forEach(it => {
+                const row = document.createElement('div');
+                row.className = 'ais-queue-item';
+                const t = document.createElement('div');
+                t.className = 't';
+                t.textContent = it.title;
+                const b = document.createElement('span');
+                b.className = 'ais-badge ' + it.status;
+                b.textContent = it.status + ' ' + it.reviewed_frames + '/' + it.total_frames;
+                row.appendChild(t);
+                row.appendChild(b);
+                box.appendChild(row);
+            });
+        } catch (e) {
+            box.innerHTML = '';
+            const d = document.createElement('div');
+            d.className = 'ais-placeholder';
+            d.style.color = '#ff6b6b';
+            d.textContent = '無法讀取佇列：' + e.message + '（這不是「佇列為空」）';
+            box.appendChild(d);
+        }
+    }
+
+    // ---- review (REQ-3) -------------------------------------------------
+
+    function aisRenderVerdicts() {
+        const box = document.getElementById('ais-verdicts');
+        box.innerHTML = '';
+        const buttons = (AI_PROFILE.classes || []).map(c => ({
+            key: c.key, shortcut: c.shortcut, label: c.label, name: c.name, color: c.color
+        }));
+        buttons.push({
+            key: AI_PROFILE.dropKey || '3', shortcut: 'D',
+            label: 'drop', name: '捨棄', color: '#555'
+        });
+        buttons.forEach(b => {
+            const el = document.createElement('button');
+            el.className = 'ais-verdict';
+            el.style.background = b.color;
+            el.dataset.label = b.label;
+            el.innerHTML = b.name + '<span class="k">[' + b.key + '] 或 [' + b.shortcut + ']</span>';
+            el.onclick = () => aisVerdict(b.label);
+            box.appendChild(el);
+        });
+    }
+
+    function aisShortcutMap() {
+        // Both the digit key and the letter shortcut map to the same label,
+        // per design.md 3.1 (3).
+        const map = {};
+        (AI_PROFILE.classes || []).forEach(c => {
+            map[c.key] = c.label;
+            if (c.shortcut) map[c.shortcut.toUpperCase()] = c.label;
+        });
+        map[AI_PROFILE.dropKey || '3'] = 'drop';
+        map['D'] = 'drop';
+        return map;
+    }
+
+    async function aisLoadFrames() {
+        try {
+            const resp = await fetch('/api/v1/ai-studio/frames?topic='
+                + encodeURIComponent(AI_PROFILE.id) + '&limit=50');
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+            aisFrames = data.frames || [];
+            aisIndex = 0;
+            aisRenderFrame();
+            if (data.status === 'empty') {
+                aisSetMsg('ais-review-msg', '待審核清單為空（查詢成功）。等待本機抽幀產生候選影格。', '');
+            } else {
+                aisSetMsg('ais-review-msg', '', '');
+            }
+        } catch (e) {
+            aisSetMsg('ais-review-msg', '無法讀取待審幀：' + e.message + '（這不是「已審完」）', 'err');
+        }
+    }
+
+    function aisRenderFrame() {
+        const img = document.getElementById('ais-frame-img');
+        const empty = document.getElementById('ais-frame-empty');
+        const prog = document.getElementById('ais-frame-progress');
+        const pred = document.getElementById('ais-frame-predicted');
+        const f = aisFrames[aisIndex];
+        if (!f) {
+            img.style.display = 'none';
+            empty.style.display = '';
+            prog.textContent = '—';
+            pred.textContent = '';
+            document.querySelectorAll('.ais-verdict').forEach(b => b.disabled = true);
+            return;
+        }
+        empty.style.display = 'none';
+        img.style.display = '';
+        img.src = f.imageUrl;
+        prog.textContent = (aisIndex + 1) + ' / ' + aisFrames.length;
+        pred.textContent = f.predicted_label ? ('初判：' + f.predicted_label) : '';
+        document.querySelectorAll('.ais-verdict').forEach(b => b.disabled = false);
+    }
+
+    function aisVerdict(label) {
+        const f = aisFrames[aisIndex];
+        if (!f) return;
+        aisPending.push({ frameId: f.id, label: label });
+        aisIndex += 1;
+        aisRenderFrame();          // advance immediately; the flush is async
+        if (aisPending.length >= 5 || aisIndex >= aisFrames.length) aisFlush();
+        if (aisIndex >= aisFrames.length) setTimeout(aisLoadFrames, 250);
+    }
+
+    async function aisFlush() {
+        if (!aisPending.length) return;
+        const batch = aisPending;
+        aisPending = [];
+        try {
+            const resp = await fetch('/api/v1/ai-studio/review', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reviews: batch, topicId: AI_PROFILE.id })
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+            // Report what did NOT land, not just what did.
+            const bad = (data.rejected || []).length + (data.unknown || []).length;
+            if (bad > 0) {
+                aisSetMsg('ais-review-msg',
+                    '已寫入 ' + data.processed + ' 筆，但有 ' + bad + ' 筆未寫入（標籤無效或影格不存在）。', 'err');
+            }
+            if (data.stats) aisApplyStats(data.stats);
+        } catch (e) {
+            // Put the batch back: a dropped decision is silent data loss.
+            aisPending = batch.concat(aisPending);
+            aisSetMsg('ais-review-msg', '審核送出失敗，已保留 ' + aisPending.length + ' 筆待重送：' + e.message, 'err');
+        }
+    }
+
+    // ---- stats / dispatch ----------------------------------------------
+
+    function aisApplyStats(s) {
+        document.getElementById('ais-pending-videos').textContent = s.pendingVideos;
+        document.getElementById('ais-pending-frames').textContent = s.pendingFrames;
+        document.getElementById('ais-approved').textContent = s.approvedSamples;
+        const btn = document.getElementById('ais-train-btn');
+        btn.disabled = !s.trainReady;
+        document.getElementById('ais-dispatch-hint').textContent = s.trainReady
+            ? ('已核定 ' + s.approvedSamples + ' 張，達到門檻 ' + s.minSamplesToTrain + '，可發動訓練。')
+            : ('已核定 ' + s.approvedSamples + ' / ' + s.minSamplesToTrain + ' 張，尚未達門檻。');
+    }
+
+    async function aisRefreshStats() {
+        try {
+            const resp = await fetch('/api/v1/ai-studio/stats?topic=' + encodeURIComponent(AI_PROFILE.id));
+            const data = await resp.json();
+            if (resp.ok) aisApplyStats(data);
+        } catch (e) { /* header stays at its last known value */ }
+    }
+
+    function aisTrain() {
+        // Phase 2 (dginfra-cli) owns container dispatch. Saying so is better
+        // than a button that appears to work and silently does nothing.
+        aisSetMsg('ais-review-msg',
+            '訓練發動由本機 orchestrator (dginfra-cli) 負責，尚未接線（Phase 2）。', '');
+    }
+
+    // ---- keyboard (REQ-3 blind-typing) ---------------------------------
+
+    document.addEventListener('keydown', (ev) => {
+        if (aisView !== 'review') return;
+        const tag = (ev.target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+        const map = aisShortcutMap();
+        const label = map[ev.key] || map[(ev.key || '').toUpperCase()];
+        if (!label) return;
+        ev.preventDefault();
+        aisVerdict(label);
+    });
+
+    window.addEventListener('beforeunload', () => {
+        // Best effort: do not lose decisions made in the last few keystrokes.
+        if (aisPending.length) navigator.sendBeacon(
+            '/api/v1/ai-studio/review',
+            new Blob([JSON.stringify({ reviews: aisPending, topicId: AI_PROFILE.id })],
+                { type: 'application/json' })
+        );
+    });
+
+    aisRenderKeywords();
+    aisRenderVerdicts();
+    aisRenderFrame();
+    aisApplyStats({{ stats | tojson }});
+    aisLoadQueue();
+</script>
+{% endblock %}

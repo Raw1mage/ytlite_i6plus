@@ -687,6 +687,14 @@
         </div>
         {% endif %}
 
+        {# AI Studio is deliberately OUTSIDE the logged_in gate: the workbench
+           talks to a local SQLite queue, not to the Google API, so requiring a
+           login would block the whole pipeline for no reason. #}
+        <div class="drawer-section">
+            <div class="drawer-label">AI 工作台</div><a href="/ai-studio" class="drawer-item"
+                onclick="closeDrawer()">AI 採集工作台</a>
+        </div>
+
         {% if logged_in %}
         <div class="drawer-section">
             <div class="drawer-label">訂閱內容</div>

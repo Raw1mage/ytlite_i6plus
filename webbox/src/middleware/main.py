@@ -1333,4 +1333,187 @@ async def open_downloads_folder_api(body: OpenFolderRequest = OpenFolderRequest(
     except Exception as e:
         print(f"Failed to signal folder open: {e}")
         return {"status": "error", "message": str(e)}
-        return {"status": "error", "message": str(e)}
+
+
+# ===========================================================================
+# AI Studio -- generic visual-AI collection & review workbench
+#
+# Implements REQ-1 (queue) and REQ-3 (single-keystroke review) of
+# dginfra-cli/plans/pipeline_fall-detection-end2end. Persistence and the topic
+# profile registry live in ai_studio.py; this section is HTTP only.
+#
+# ROUTE NAMING. The plan's API table (design.md sect. 3.2) says
+# /api/v1/fall-studio/*, written before sect. 7 generalised the pipeline to
+# arbitrary topics. `/ai-studio` is the canonical prefix and `/fall-studio` is
+# registered as an alias on every route so the older contract keeps working;
+# both are the SAME handler, not a copy, so they cannot drift.
+# ===========================================================================
+
+import ai_studio
+
+# Sits in the same bind-mounted volume as the rest of the user's data, so the
+# local orchestrator (dginfra-cli) can open the same file from the host.
+AI_STUDIO_DB = os.path.join(DATA_DIR, "ai_studio.sqlite3")
+ai_store = ai_studio.AiStudioStore(AI_STUDIO_DB)
+
+
+def _resolve_topic(topic_id):
+    """Map a topic id to its profile, turning an unknown id into a 400.
+
+    Deliberately NOT falling back to the default topic: a typo'd topic would
+    otherwise file fire footage into the fall-detection dataset and report
+    success while doing it.
+    """
+    try:
+        return ai_studio.get_profile(topic_id)
+    except ai_studio.UnknownTopicError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class QueueAddRequest(pydantic.BaseModel):
+    videoUrl: str
+    title: str = ""
+    topicId: str = ai_studio.DEFAULT_TOPIC_ID
+    priority: int = 0
+
+
+class ReviewItem(pydantic.BaseModel):
+    frameId: str
+    label: str
+
+
+class ReviewRequest(pydantic.BaseModel):
+    reviews: list[ReviewItem]
+    topicId: str = ai_studio.DEFAULT_TOPIC_ID
+
+
+class FrameSeedRequest(pydantic.BaseModel):
+    """Ingestion hook for the local orchestrator's extracted frames (REQ-2)."""
+    queueId: str
+    topicId: str = ai_studio.DEFAULT_TOPIC_ID
+    frames: list[dict] = []
+
+
+@app.get("/ai-studio", response_class=HTMLResponse)
+@app.get("/fall-studio", response_class=HTMLResponse)
+async def ai_studio_page(request: Request, topic: str = ai_studio.DEFAULT_TOPIC_ID):
+    profile = _resolve_topic(topic)
+    creds = get_creds(request)
+    logged_in = (creds is not None and creds.valid)
+    return templates.TemplateResponse(
+        request,
+        "ai_studio.html",
+        {
+            "logged_in": logged_in,
+            "profile": profile,
+            "profiles": list(ai_studio.TOPIC_PROFILES.values()),
+            "topic_id": profile["id"],
+            "stats": ai_store.topic_stats(profile["id"]),
+        },
+    )
+
+
+@app.get("/api/v1/ai-studio/topics")
+@app.get("/api/v1/fall-studio/topics")
+async def ai_studio_topics():
+    return {
+        "status": "ok",
+        "defaultTopicId": ai_studio.DEFAULT_TOPIC_ID,
+        "topics": list(ai_studio.TOPIC_PROFILES.values()),
+    }
+
+
+@app.post("/api/v1/ai-studio/queue")
+@app.post("/api/v1/fall-studio/queue")
+async def ai_studio_enqueue(body: QueueAddRequest):
+    """Add one video to the training queue (REQ-1).
+
+    The URL is parsed with the SAME extractor the player uses, so anything
+    ytlite can play can be queued and nothing else can. A rejected URL returns
+    400 rather than a row with status 'failed': a value we could never download
+    is a request error, not a queue item.
+    """
+    profile = _resolve_topic(body.topicId)
+    video_id = extract_youtube_video_id(body.videoUrl)
+    if not video_id:
+        raise HTTPException(
+            status_code=400,
+            detail=f"not a recognisable YouTube video URL: {body.videoUrl!r}",
+        )
+    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    title = body.title.strip() or video_id
+    row = ai_store.enqueue(profile["id"], canonical_url, title)
+    return {
+        "status": "queued",
+        "id": row["id"],
+        "videoId": video_id,
+        "topicId": profile["id"],
+        "title": row["title"],
+    }
+
+
+@app.get("/api/v1/ai-studio/queue")
+@app.get("/api/v1/fall-studio/queue")
+async def ai_studio_list_queue(
+    topic: str | None = None, status: str | None = None, limit: int = 200
+):
+    if topic is not None:
+        _resolve_topic(topic)
+    try:
+        return ai_store.list_queue(topic_id=topic, status=status, limit=limit)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/v1/ai-studio/frames")
+@app.get("/api/v1/fall-studio/frames")
+async def ai_studio_frames(
+    topic: str | None = None,
+    queueId: str | None = None,
+    unreviewedOnly: bool = True,
+    limit: int = 50,
+):
+    if topic is not None:
+        _resolve_topic(topic)
+    return ai_store.list_frames(
+        topic_id=topic, queue_id=queueId, unreviewed_only=unreviewedOnly, limit=limit
+    )
+
+
+@app.post("/api/v1/ai-studio/frames")
+@app.post("/api/v1/fall-studio/frames")
+async def ai_studio_seed_frames(body: FrameSeedRequest):
+    """Register candidate frames produced by the local extractor (REQ-2)."""
+    profile = _resolve_topic(body.topicId)
+    try:
+        ids = ai_store.add_frames(body.queueId, profile["id"], body.frames)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=400, detail=f"frame missing field: {e}")
+    return {"status": "ok" if ids else "empty", "created": len(ids), "ids": ids}
+
+
+@app.post("/api/v1/ai-studio/review")
+@app.post("/api/v1/fall-studio/review")
+async def ai_studio_review(body: ReviewRequest):
+    """Commit human labels from the keyboard review loop (REQ-3).
+
+    Always 200 with a breakdown rather than 4xx on partial failure: the review
+    UI submits batches, and one stale frame id must not discard the other
+    forty-nine decisions the human just made. `rejected` / `unknown` carry the
+    per-item reasons.
+    """
+    profile = _resolve_topic(body.topicId)
+    result = ai_store.submit_reviews(
+        profile["id"], [r.model_dump() for r in body.reviews]
+    )
+    result["stats"] = ai_store.topic_stats(profile["id"])
+    return result
+
+
+@app.get("/api/v1/ai-studio/stats")
+@app.get("/api/v1/fall-studio/stats")
+async def ai_studio_stats(topic: str = ai_studio.DEFAULT_TOPIC_ID):
+    profile = _resolve_topic(topic)
+    return {"status": "ok", **ai_store.topic_stats(profile["id"])}

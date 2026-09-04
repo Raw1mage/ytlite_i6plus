@@ -20,8 +20,17 @@
 
 <div class="video-grid">
     {% for video in videos %}
-    <div class="video-card" data-vid="{{ video.id }}" data-channel="{{ video.channel_id }}">
+    <div class="video-card" data-vid="{{ video.id }}" data-channel="{{ video.channel_id }}"
+        style="position:relative;">
         <img src="{{ video.thumbnail }}" loading="lazy">
+        {#
+          AI Studio one-click enqueue (REQ-1 "影片搜尋與一鍵入列").
+          stopPropagation is load-bearing: the whole card is the play target,
+          so without it every enqueue would also start playback.
+        #}
+        <button class="ais-enqueue-btn" title="加入 AI 訓練佇列"
+            onclick="event.stopPropagation(); aisQuickEnqueue(this, '{{ video.id }}', {{ video.title|tojson }});">➕
+            入列</button>
         <div class="info">
             <div class="title">{{ video.title }}</div>
             <div class="uploader">{{ video.uploader }}</div>
@@ -29,4 +38,62 @@
     </div>
     {% endfor %}
 </div>
+
+<style>
+    .ais-enqueue-btn {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        z-index: 5;
+        padding: 5px 10px;
+        border: none;
+        border-radius: 14px;
+        background: rgba(62, 166, 255, .92);
+        color: #06121d;
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    .ais-enqueue-btn.ok {
+        background: rgba(46, 204, 113, .95);
+    }
+
+    .ais-enqueue-btn.err {
+        background: rgba(231, 76, 60, .95);
+        color: #fff;
+    }
+</style>
+
+<script>
+    // Fire-and-report enqueue. Does not block browsing (REQ-1 scenario), and
+    // reports failure ON THE BUTTON -- a silent no-op would look identical to
+    // a success, which is exactly the failure this whole workbench exists to
+    // avoid downstream.
+    async function aisQuickEnqueue(btn, videoId, title) {
+        const original = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '…';
+        btn.className = 'ais-enqueue-btn';
+        try {
+            const resp = await fetch('/api/v1/ai-studio/queue', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    videoUrl: 'https://www.youtube.com/watch?v=' + videoId,
+                    title: title
+                })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+            btn.textContent = '✓ 已入列';
+            btn.className = 'ais-enqueue-btn ok';
+        } catch (e) {
+            btn.textContent = '✕ 失敗';
+            btn.className = 'ais-enqueue-btn err';
+            btn.title = String(e.message || e);
+            btn.disabled = false;
+            setTimeout(() => { btn.textContent = original; btn.className = 'ais-enqueue-btn'; }, 2500);
+        }
+    }
+</script>
 {% endblock %}
