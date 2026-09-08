@@ -96,7 +96,7 @@ if not os.path.exists(CLIENT_SECRETS_FILE):
      CLIENT_SECRETS_FILE = "client_secret.json"
 
 # TOKEN_PATH = os.path.join(DATA_DIR, 'token.json') # Removed for security: use session storage
-SCOPES = ["https://www.googleapis.com/auth/youtube.readonly", "https://www.googleapis.com/auth/youtube.force-ssl"]
+SCOPES = ["https://www.googleapis.com/auth/youtube.force-ssl"]
 
 # Shared Platform GAuth (cms.thesmart.cc OpenCode platform SSO)
 GAUTH_PATH = os.getenv("GAUTH_PATH", "/app/config/opencode/gauth.json")
