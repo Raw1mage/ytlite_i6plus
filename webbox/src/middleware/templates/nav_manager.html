@@ -87,7 +87,7 @@
 
     function goBack() {
         // Prefer Home if history is short? Or just home always for safer exit
-        window.location.href = '/';
+        window.location.href = (window.ROOT_PATH || '') + '/';
     }
 
     async function saveNav(e) {
@@ -108,7 +108,7 @@
             }
 
             setTimeout(() => {
-                window.location.href = '/';
+                window.location.href = (window.ROOT_PATH || '') + '/';
             }, 500);
 
         } catch (e) {

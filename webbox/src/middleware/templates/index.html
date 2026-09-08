@@ -76,7 +76,7 @@
             } else {
                 const response = await fetch(`/api/videos?pageToken=${nextPageToken}&category=${currentCategory}`);
                 if (response.status === 401) {
-                    window.location.href = '/login';
+                    window.location.href = (window.ROOT_PATH || '') + '/login';
                     return;
                 }
                 data = await response.json();
@@ -172,7 +172,7 @@
 {% else %}
 <div style="text-align: center; margin-top: 50px;">
     <h2 style="color: #aaa;">Search YouTube</h2>
-    <form action="/search" method="get" class="search-box">
+    <form action="{{ root_path }}/search" method="get" class="search-box">
         <input type="search" name="q" placeholder="What do you want to watch?" required inputmode="search"
             enterkeyhint="search">
         <button type="submit">Go</button>

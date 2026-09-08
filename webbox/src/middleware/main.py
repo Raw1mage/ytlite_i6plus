@@ -54,20 +54,39 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(lifespan=lifespan)
+ROOT_PATH = os.getenv("ROOT_PATH", "/ytlite").rstrip("/")
+app = FastAPI(lifespan=lifespan, root_path=ROOT_PATH)
 
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 # Trust X-Forwarded-* headers from Nginx
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*") # or specific IP
 
+# Support subpath routing if reverse proxy preserves prefix
+if ROOT_PATH:
+    @app.middleware("http")
+    async def root_path_middleware(request: Request, call_next):
+        path = request.scope.get("path", "")
+        if path == ROOT_PATH or path.startswith(f"{ROOT_PATH}/"):
+            trimmed = path[len(ROOT_PATH):]
+            request.scope["path"] = trimmed if trimmed else "/"
+            request.scope["root_path"] = ROOT_PATH
+        return await call_next(request)
+
 # Security: Session Key should be random in production
 app.add_middleware(SessionMiddleware, secret_key="YOUR_SECRET_KEY_HERE")
+
+def redirect_to(url: str, status_code: int = 307) -> RedirectResponse:
+    if ROOT_PATH and url.startswith("/") and not url.startswith(f"{ROOT_PATH}/") and url != ROOT_PATH:
+        target = f"{ROOT_PATH}{url}"
+    else:
+        target = url
+    return RedirectResponse(url=target, status_code=status_code)
 
 # Config
 INVIDIOUS_API_URL = os.getenv("INVIDIOUS_API_URL", "http://invidious:3000")
 # Base URL for OAuth Redirect (Optional Override)
-CLIENT_BASE_URL = os.getenv("CLIENT_BASE_URL", None)
+CLIENT_BASE_URL = os.getenv("CLIENT_BASE_URL", "https://cms.thesmart.cc/ytlite").rstrip("/")
 
 # Data Volume mapped to /app/data in Docker
 DATA_DIR = "/app/data"
@@ -188,6 +207,7 @@ app.mount("/cache", StaticFiles(directory=CACHE_DIR), name="cache")
 queue_manager = QueueManager(DOWNLOADS_DIR, CACHE_DIR)
 
 templates = Jinja2Templates(directory="templates")
+templates.env.globals["root_path"] = ROOT_PATH
 
 def normalize_thumb(video_id: str, thumb_url: str) -> str:
     """
@@ -300,7 +320,6 @@ async def login(request: Request):
     
     authorization_url, state = flow.authorization_url(
         access_type='offline',
-        include_granted_scopes='true',
         prompt='consent')
     
     request.session['state'] = state
@@ -341,7 +360,7 @@ async def oauth2callback(request: Request):
     # Save credentials to session file
     save_creds_to_session(request, creds)
         
-    return RedirectResponse("/")
+    return redirect_to("/")
 
 import asyncio
 import random
@@ -353,7 +372,7 @@ async def logout(request: Request):
     # if os.path.exists(TOKEN_PATH):
     #     os.remove(TOKEN_PATH)
     clear_session_creds(request)
-    return RedirectResponse("/")
+    return redirect_to("/")
 
 from googleapiclient.discovery import build
 
@@ -717,7 +736,7 @@ async def search_page(request: Request, q: str):
     direct_video_id = extract_youtube_video_id(q)
     if direct_video_id:
         print(f"[search] direct video url detected: {q} -> {direct_video_id}")
-        return RedirectResponse(url=f"/?v={direct_video_id}&list=dynamic_result", status_code=307)
+        return redirect_to(f"/?v={direct_video_id}&list=dynamic_result", status_code=307)
 
     creds = get_creds(request)
     logged_in = (creds is not None and creds.valid)
@@ -1077,7 +1096,7 @@ async def stream_proxy(url: str, request: Request):
 async def manage_subscriptions(request: Request):
     creds = get_creds(request)
     if not creds or not creds.valid:
-        return RedirectResponse("/login")
+        return redirect_to("/login")
     
     logged_in = True
     subs_error = None
@@ -1103,7 +1122,7 @@ async def manage_subscriptions(request: Request):
 async def manage_blocked(request: Request):
     creds = get_creds(request)
     if not creds or not creds.valid:
-        return RedirectResponse("/login")
+        return redirect_to("/login")
     
     logged_in = True
     user_id = get_user_id(request, creds)
@@ -1169,7 +1188,7 @@ async def update_nav(request: Request, body: NavUpdate):
 async def manage_nav(request: Request):
     creds = get_creds(request)
     if not creds or not creds.valid:
-        return RedirectResponse("/login")
+        return redirect_to("/login")
     
     logged_in = True
     user_id = get_user_id(request, creds)

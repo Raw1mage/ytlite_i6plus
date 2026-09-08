@@ -12,6 +12,20 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>YT Lite</title>
+    <script>
+        window.ROOT_PATH = "{{ root_path }}";
+        (function() {
+            var rp = window.ROOT_PATH;
+            if (!rp) return;
+            var origFetch = window.fetch;
+            window.fetch = function(url, init) {
+                if (typeof url === 'string' && url.startsWith('/') && !url.startsWith(rp + '/') && url !== rp) {
+                    url = rp + url;
+                }
+                return origFetch.call(this, url, init);
+            };
+        })();
+    </script>
     <style>
         body {
             margin: 0;
@@ -593,13 +607,13 @@
                 class="hamburger-btn" onclick="toggleDrawer()"><svg viewBox="0 0 24 24" width="24" height="24"
                     fill="currentColor">
                     <path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z" />
-                </svg></button><a href="/" class="brand"><img
+                </svg></button><a href="{{ root_path }}/" class="brand"><img
                     src="https://upload.wikimedia.org/wikipedia/commons/b/b8/YouTube_Logo_2017.svg" alt="YT"></a></div>
 
         <div class="spacer"></div>
 
         {% if logged_in %}
-        <form action="/search" method="get" class="header-search" style="max-width: 600px;"><input type="search"
+        <form action="{{ root_path }}/search" method="get" class="header-search" style="max-width: 600px;"><input type="search"
                 name="q" id="search-input" placeholder="Search" inputmode="search" enterkeyhint="search"><button
                 type="button" class="mic-btn" onclick="startDictation()"><svg viewBox="0 0 24 24" height="20" width="20"
                     fill="currentColor">
@@ -630,7 +644,7 @@
             </svg></button>
         <div class="user-controls" id="header-auth">
             {% if logged_in %}
-            <a href="/logout" class="auth-link" title="Logout">
+            <a href="{{ root_path }}/logout" class="auth-link" title="Logout">
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
                     <path
                         d="M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" />
@@ -638,7 +652,7 @@
                 <span class="auth-text">Logout</span>
             </a>
             {% else %}
-            <a href="/login" class="auth-link" title="Login">
+            <a href="{{ root_path }}/login" class="auth-link" title="Login">
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
                     <path
                         d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z" />
@@ -662,26 +676,26 @@
     <!-- Drawer -->
     <div class="drawer" id="app-drawer">
         <div class="drawer-header">YT Lite</div>
-        <div class="drawer-section"><a href="/" class="drawer-item" onclick="closeDrawer()"><svg viewBox="0 0 24 24"
+        <div class="drawer-section"><a href="{{ root_path }}/" class="drawer-item" onclick="closeDrawer()"><svg viewBox="0 0 24 24"
                     width="24" height="24" fill="currentColor" style="margin-right: 15px;">
                     <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z" />
                 </svg>首頁 </a>
             {% if logged_in %}
-            <a href="/logout" class="drawer-item"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"
+            <a href="{{ root_path }}/logout" class="drawer-item"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"
                     style="margin-right: 15px;">
                     <path
                         d="M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" />
                 </svg>登出 </a>
             {% else %}
-            <a href="/login" class="drawer-item">Login</a>
+            <a href="{{ root_path }}/login" class="drawer-item">Login</a>
             {% endif %}
 
         </div>
         {% if logged_in %}
         <div class="drawer-section">
-            <div class="drawer-label">管理</div><a href="/manage/subscriptions" class="drawer-item"
-                onclick="closeDrawer()">訂閱管理</a><a href="/manage/blocked" class="drawer-item"
-                onclick="closeDrawer()">封鎖管理</a><a href="/manage/nav" class="drawer-item"
+            <div class="drawer-label">管理</div><a href="{{ root_path }}/manage/subscriptions" class="drawer-item"
+                onclick="closeDrawer()">訂閱管理</a><a href="{{ root_path }}/manage/blocked" class="drawer-item"
+                onclick="closeDrawer()">封鎖管理</a><a href="{{ root_path }}/manage/nav" class="drawer-item"
                 onclick="closeDrawer()">導覽管理</a><a href="#" class="drawer-item"
                 onclick="toggleDownloads(); closeDrawer(); return false;">下載管理器</a>
         </div>
@@ -691,7 +705,7 @@
            talks to a local SQLite queue, not to the Google API, so requiring a
            login would block the whole pipeline for no reason. #}
         <div class="drawer-section">
-            <div class="drawer-label">AI 工作台</div><a href="/ai-studio" class="drawer-item"
+            <div class="drawer-label">AI 工作台</div><a href="{{ root_path }}/ai-studio" class="drawer-item"
                 onclick="closeDrawer()">AI 採集工作台</a>
         </div>
 
@@ -807,8 +821,8 @@
     </div>
     <footer
         style="text-align: center; padding: 30px 20px; color: #777; font-size: 13px; border-top: 1px solid #222; margin-top: auto; background: #0a0a0a;">
-        <div style="margin-bottom: 10px;"><a href="/privacy"
-                style="margin: 0 15px; color: #aaa; text-decoration: none;">Privacy Policy</a><a href="/terms"
+        <div style="margin-bottom: 10px;"><a href="{{ root_path }}/privacy"
+                style="margin: 0 15px; color: #aaa; text-decoration: none;">Privacy Policy</a><a href="{{ root_path }}/terms"
                 style="margin: 0 15px; color: #aaa; text-decoration: none;">Terms of Service</a></div>
         <div>© 2026 YT Lite</div>
     </footer>
@@ -1688,23 +1702,25 @@
 
         // --- Channel & Nav Logic ---
         function loadCategory(cat, btn) {
-            if (window.location.pathname !== '/' || window.location.search.includes('?v=')) {
-                window.location.href = '/?category=' + cat;
+            var homePath = (window.ROOT_PATH || '') + '/';
+            if ((window.location.pathname !== homePath && window.location.pathname !== (window.ROOT_PATH || '')) || window.location.search.includes('?v=')) {
+                window.location.href = homePath + '?category=' + cat;
             } else {
                 if (typeof window.loadCategoryInternal === 'function') {
                     window.loadCategoryInternal(cat, btn);
                 } else {
-                    window.location.href = '/?category=' + cat;
+                    window.location.href = homePath + '?category=' + cat;
                 }
             }
         }
 
         function loadChannel(channelName, channelId = '') {
             closeDrawer();
+            var base = (window.ROOT_PATH || '');
             if (channelId) {
-                window.location.href = `/channel?c=${encodeURIComponent(channelId)}&name=${encodeURIComponent(channelName)}`;
+                window.location.href = base + `/channel?c=${encodeURIComponent(channelId)}&name=${encodeURIComponent(channelName)}`;
             } else {
-                window.location.href = '/search?q=' + encodeURIComponent(channelName);
+                window.location.href = base + '/search?q=' + encodeURIComponent(channelName);
             }
         }
 

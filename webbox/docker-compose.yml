@@ -70,5 +70,7 @@ services:
     environment:
       INVIDIOUS_API_URL: http://invidious:3000 # Internal Docker network
       PORT: 8080
+      ROOT_PATH: "${ROOT_PATH:-/ytlite}"
+      CLIENT_BASE_URL: "${CLIENT_BASE_URL:-https://cms.thesmart.cc/ytlite}"
     depends_on:
       - invidious

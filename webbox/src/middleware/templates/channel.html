@@ -256,7 +256,7 @@
         }
 
         // Avatar
-        document.getElementById('avatar-img').src = data.avatar || '/static/default_avatar.png'; // Should add default
+        document.getElementById('avatar-img').src = data.avatar || ((window.ROOT_PATH || '') + '/static/default_avatar.png'); // Should add default
 
         // Meta
         document.getElementById('display-name').innerText = data.title;
@@ -335,7 +335,7 @@
                 data.playlists.forEach(pl => {
                     const div = document.createElement('div');
                     div.className = 'playlist-card video-card';
-                    div.onclick = function () { location.href = `/playlist?list=${pl.id}`; };
+                    div.onclick = function () { location.href = (window.ROOT_PATH || '') + `/playlist?list=${pl.id}`; };
                     div.innerHTML = `
                         <div style="position:relative;">
                             <img src="${pl.thumbnail}" loading="lazy" style="width:100%; aspect-ratio:16/9; object-fit:cover; opacity:0.8;">

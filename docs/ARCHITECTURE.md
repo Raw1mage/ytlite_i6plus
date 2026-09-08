@@ -121,6 +121,28 @@ graph TD
 ## 4. 基礎架構與部署方式
 本專案採用 `docker-compose.yml` 進行服務一體化部署，並利用 `webctl.sh` 控制啟停。
 
-- **網路隔離**：外部只開 Port `1214` 介接 FastAPI，並可掛載 Nginx。
+- **網路隔離與閘道路由 (OpenCode Gateway Routing Registry)**：
+  - 外部只開 Port `1214` 介接 FastAPI，對外統一由 OpenCode C Gateway 依據 Routing Registry 轉發，不使用外部手寫 Nginx。
+  - **子路徑掛載與路由註冊 (Subpath & Gateway Routing)**：
+    - 服務正式掛載於 `https://cms.thesmart.cc/ytlite`（由原 `ytlite.sob.com.tw` 遷移）。
+    - **Registry 宣告 (`~/.config/web_registry.json`)**：
+      ```json
+      {
+        "entryName": "ytlite",
+        "projectRoot": "/home/pkcs12/projects/ytlite",
+        "publicBasePath": "/ytlite",
+        "prefix": "/ytlite",
+        "host": "127.0.0.1",
+        "primaryPort": 1214,
+        "webctlPath": "/home/pkcs12/projects/ytlite/scripts/webctl.sh",
+        "enabled": true,
+        "access": "public",
+        "autostart": true,
+        "description": "YT Lite v3 舊設備專用輕量串流與下載（FastAPI + Invidious；gateway /ytlite → 127.0.0.1:1214）"
+      }
+      ```
+    - **Gateway 路由發布**：透過 Gateway ctl.sock 發布路由 `/ytlite` → `127.0.0.1:1214`（`auth: 0` public）。
+    - **Prefix 轉發合約**：Gateway 對 TCP Upstream 預設保留 prefix，FastAPI 端透過 `ROOT_PATH = "/ytlite"` 與 `root_path_middleware` 自動修剪前綴並重設 `scope["root_path"]`，相容直接存取與閘道子路徑存取。
+    - **前端與 OAuth**：前端全域注入 `window.ROOT_PATH`，透過透明 `fetch` wrapper 與動態超連結自動組裝子路徑；OAuth 回呼地址配置為 `https://cms.thesmart.cc/ytlite/oauth2callback`。
 - **資料庫與內部服務**：`ytlite-engine` (1215) 與 `ytlite-postgres` (1216) 皆跑在 Docker 內部網路 `3000`/`5432`，受中介層完全保護。
 - **檔案權限**：/app/data 映射至本地磁碟區 `/opt/ytlite_v3/user_db` (包含下載、快取與使用者檔案)，確保 Container 重建後資料必定保留。

@@ -390,7 +390,7 @@
         // Full navigation rather than an in-place swap: the server renders the
         // initial stats and profile, and a half-swapped page could show one
         // topic's frames under another topic's labels.
-        window.location.href = '/ai-studio?topic=' + encodeURIComponent(topicId);
+        window.location.href = (window.ROOT_PATH || '') + '/ai-studio?topic=' + encodeURIComponent(topicId);
     }
 
     // ---- collect -------------------------------------------------------
@@ -401,7 +401,7 @@
         (AI_PROFILE.searchKeywords || []).forEach(k => {
             const a = document.createElement('a');
             a.className = 'ais-chip';
-            a.href = '/search?q=' + encodeURIComponent(k);
+            a.href = (window.ROOT_PATH || '') + '/search?q=' + encodeURIComponent(k);
             a.textContent = k;
             box.appendChild(a);
         });
