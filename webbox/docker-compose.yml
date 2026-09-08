@@ -67,6 +67,7 @@ services:
     volumes:
       - ./src/middleware:/app
       - /opt/ytlite_v3/user_db:/app/data
+      - /home/pkcs12/.config/opencode:/app/config/opencode:ro
     environment:
       INVIDIOUS_API_URL: http://invidious:3000 # Internal Docker network
       PORT: 8080

@@ -142,7 +142,6 @@ graph TD
       }
       ```
     - **Gateway 路由發布**：透過 Gateway ctl.sock 發布路由 `/ytlite` → `127.0.0.1:1214`（`auth: 0` public）。
-    - **Prefix 轉發合約**：Gateway 對 TCP Upstream 預設保留 prefix，FastAPI 端透過 `ROOT_PATH = "/ytlite"` 與 `root_path_middleware` 自動修剪前綴並重設 `scope["root_path"]`，相容直接存取與閘道子路徑存取。
-    - **前端與 OAuth**：前端全域注入 `window.ROOT_PATH`，透過透明 `fetch` wrapper 與動態超連結自動組裝子路徑；OAuth 回呼地址配置為 `https://cms.thesmart.cc/ytlite/oauth2callback`。
+    - **前端與驗證整合 (Shared GAuth SSOT)**：前端全域注入 `window.ROOT_PATH`，透過透明 `fetch` wrapper 與動態超連結自動組裝子路徑；後端直接掛載並共享 OpenCode 宿主平台的 `~/.config/opencode/gauth.json`，實現單一登入 (SSO)，免除 ytlite 獨立 OAuth 重定向與回呼維護。
 - **資料庫與內部服務**：`ytlite-engine` (1215) 與 `ytlite-postgres` (1216) 皆跑在 Docker 內部網路 `3000`/`5432`，受中介層完全保護。
 - **檔案權限**：/app/data 映射至本地磁碟區 `/opt/ytlite_v3/user_db` (包含下載、快取與使用者檔案)，確保 Container 重建後資料必定保留。

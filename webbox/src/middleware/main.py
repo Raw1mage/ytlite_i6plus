@@ -98,6 +98,9 @@ if not os.path.exists(CLIENT_SECRETS_FILE):
 # TOKEN_PATH = os.path.join(DATA_DIR, 'token.json') # Removed for security: use session storage
 SCOPES = ["https://www.googleapis.com/auth/youtube.readonly", "https://www.googleapis.com/auth/youtube.force-ssl"]
 
+# Shared Platform GAuth (cms.thesmart.cc OpenCode platform SSO)
+GAUTH_PATH = os.getenv("GAUTH_PATH", "/app/config/opencode/gauth.json")
+
 # Server-side Session Storage
 SESSION_DIR = os.path.join(DATA_DIR, 'sessions')
 if not os.path.exists(SESSION_DIR):
@@ -250,7 +253,64 @@ def extract_youtube_video_id(raw: str) -> str | None:
 
     return None
 
+def get_shared_gauth_creds():
+    """Load credentials from shared OpenCode platform gauth.json (SSOT on cms.thesmart.cc)."""
+    candidates = [
+        GAUTH_PATH,
+        os.path.join(DATA_DIR, "gauth.json"),
+        "/app/config/opencode/gauth.json",
+    ]
+    target_path = None
+    for p in candidates:
+        if p and os.path.exists(p):
+            target_path = p
+            break
+    if not target_path:
+        return None
+
+    try:
+        with open(target_path, "r") as f:
+            gauth_data = json.load(f)
+
+        client_id = None
+        client_secret = None
+        if os.path.exists(CLIENT_SECRETS_FILE):
+            try:
+                with open(CLIENT_SECRETS_FILE, "r") as f:
+                    web = json.load(f).get("web", {})
+                    client_id = web.get("client_id")
+                    client_secret = web.get("client_secret")
+            except Exception as se:
+                print(f"[Auth] Failed to load client_secret: {se}")
+
+        client_id = os.getenv("GOOGLE_CLIENT_ID", client_id)
+        client_secret = os.getenv("GOOGLE_CLIENT_SECRET", client_secret)
+
+        creds = Credentials(
+            token=gauth_data.get("access_token"),
+            refresh_token=gauth_data.get("refresh_token"),
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=client_id,
+            client_secret=client_secret
+        )
+        if creds and creds.expired and creds.refresh_token:
+            try:
+                creds.refresh(GoogleRequest())
+                print("[Auth] Shared gauth refreshed successfully")
+            except Exception as ref_err:
+                print(f"[Auth] Shared gauth refresh error: {ref_err}")
+        return creds if (creds and creds.valid) else None
+    except Exception as e:
+        print(f"[Auth] get_shared_gauth_creds error: {e}")
+        return None
+
 def get_creds(request: Request):
+    # 1. Prefer shared platform gauth (cms.thesmart.cc SSO)
+    shared_creds = get_shared_gauth_creds()
+    if shared_creds and shared_creds.valid:
+        return shared_creds
+
+    # 2. Fallback to session creds
     info = get_creds_from_session(request)
     if info:
         try:
@@ -299,6 +359,10 @@ async def terms_page(request: Request):
 
 @app.get("/login")
 async def login(request: Request):
+    creds = get_creds(request)
+    if creds and creds.valid:
+        return redirect_to("/")
+
     if not os.path.exists(CLIENT_SECRETS_FILE):
         return "Error: client_secret.json not found in /app/data/"
         
