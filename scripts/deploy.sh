@@ -172,15 +172,17 @@ if [[ "${TARGET}" == production ]]; then
   # Update Gateway Routing and web_registry.json
   log "updating gateway routing and web_registry.json"
   PROD_HOST_IP="192.168.100.141"
-  REGISTRY_FILE="${HOME}/.config/web_registry.json"
+  REGISTRY_FILE="/home/pkcs12/.config/web_registry.json"
+  [[ -f "${REGISTRY_FILE}" ]] || REGISTRY_FILE="${HOME}/.config/web_registry.json"
   CTL_SOCK="/run/opencode-gateway/ctl.sock"
 
   if [[ -f "${REGISTRY_FILE}" ]]; then
     tmp_reg="$(mktemp)"
     jq --arg host "${PROD_HOST_IP}" \
-       '(.entries[] | select(.entryName == "ytlite")).host = $host' \
+       --arg webctl "${REPO_DIR}/scripts/deploy.sh" \
+       '(.entries[] | select(.entryName == "ytlite")) |= (.host = $host | .webctlPath = $webctl)' \
        "${REGISTRY_FILE}" > "${tmp_reg}" && mv "${tmp_reg}" "${REGISTRY_FILE}"
-    log "updated web_registry.json host -> ${PROD_HOST_IP}"
+    log "updated web_registry.json host -> ${PROD_HOST_IP}, webctlPath -> ${REPO_DIR}/scripts/deploy.sh"
   fi
 
   if [[ -S "${CTL_SOCK}" ]]; then
