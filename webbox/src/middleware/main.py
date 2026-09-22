@@ -194,11 +194,14 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
 # Downloads Mount
-# Downloads Mount
-DOWNLOADS_DIR = os.path.join(DATA_DIR, "downloads")
+DOWNLOADS_DIR = os.getenv("DOWNLOADS_DIR", os.path.join(DATA_DIR, "downloads"))
 if not os.path.exists(DOWNLOADS_DIR):
-    os.makedirs(DOWNLOADS_DIR)
+    os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 app.mount("/downloads", StaticFiles(directory=DOWNLOADS_DIR), name="downloads")
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok", "service": "ytlite"}
 
 # Cache Mount
 CACHE_DIR = os.path.join(DATA_DIR, "cache")
