@@ -42,6 +42,31 @@ The UI copy attributes it to "upstream service unavailable", which is misleading
 - UI copy on auth expiry says "please sign in again" (main.py, index.html, base.html; +31/-10). py_compile OK.
 - Not yet deployed; not exercised live.
 
+## Deploy + VANS R1 (2026-09-29)
+
+- Commit 4d7bd05 deployed to dockerlab (image ytlite-middleware:4d7bd05, started 15:18:28Z). DO re-check: HTTP 200, count=86, 0 RefreshError.
+- VANS R1 (ses_f123fd978ffeRdb4sn1pkD74B9): PASS-WITH-FINDINGS. Claims 1-3 correct.
+  - F1 MEDIUM, open: live checks all ran inside the synced access token's TTL (expires ~15:44Z), so prod refresh with ytlite's OAuth client is unproven. Scheduled recheck at 15:50Z (cron 588e7d30).
+  - F2 LOW-MED: once the TTL passes, every get_creds call does a synchronous token refresh (no in-process cache, no write-back).
+  - F3 LOW: when the shared refresh fails, the UI shows "Not logged in" with no /login link. A 401 from a revoked access token is still classified as upstream failure.
+  - F4 LOW, pre-existing: main.py:355 and :333 log exceptions without scrub_secrets.
+
+## User ruling 2026-09-29 (F2-F4)
+
+- Fix F2, F3 and F4 in this BR after the F1 recheck (cron 588e7d30, 15:50Z) reports.
+- Route: same handler (ses_f124b171bffedBPHHQQx55UUBH) -> same VANS (ses_f123fd978ffeRdb4sn1pkD74B9, round R2) -> commit -> redeploy.
+- The BR stays open until all of that is done.
+
+## Phase 4 (F2-F4) + VANS R2 (2026-09-29)
+
+- F1 closed: the 15:50Z prod recheck logged `Shared gauth refreshed successfully`, status=ok fetched=86.
+- The F2-F4 fix is uncommitted on top of 4d7bd05. DO checked: diff read, py_compile rc=0, test_ai_studio.py passed, single uvicorn worker.
+- VANS R2: PASS-WITH-FINDINGS. The cache, the 401 classification (httplib2 status is an int) and the scrubbing all hold.
+  - R2-1 LOW: the index.html `login_required` check can never fire, because the feed uses /api/videos, which stays anonymous by DO ruling. It is harmless dead code. base.html is effective.
+  - R2-2 INFO: google_auth_httplib2 can refresh the shared creds in place outside the lock. The effect is a redundant refresh; the token is never stale.
+  - R2-3 INFO: stat-after-read TOCTOU. It self-heals at expiry.
+  - R2-4 LOW, pre-existing: main.py:149, :329, :379, :391, :649/:652 are unscrubbed. :650/:653 return str(e) to the client.
+
 ## Acceptance
 
 - RCA names the exact OAuth error string from logs (`invalid_grant` / `unauthorized_client` / other) and which creds path (shared vs session) failed.

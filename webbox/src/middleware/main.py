@@ -9,6 +9,8 @@ import httpx
 import os
 import json
 import datetime
+import hashlib
+import threading
 from googleapiclient.errors import HttpError
 import google_auth_oauthlib.flow
 from google.oauth2.credentials import Credentials
@@ -268,6 +270,13 @@ def extract_youtube_video_id(raw: str) -> str | None:
 
     return None
 
+# In-process cache of the shared Credentials, so a refreshed access token is
+# reused until it expires instead of refreshing on every request. Keyed by the
+# gauth file identity: a new file (redeploy / manual swap) invalidates it.
+# Never written back to gauth.json -- that file is owned by opencode.
+_shared_creds_lock = threading.Lock()
+_shared_creds_cache = {"key": None, "creds": None}
+
 def get_shared_gauth_creds():
     """Load credentials from shared OpenCode platform gauth.json (SSOT on cms.thesmart.cc)."""
     candidates = [
@@ -287,6 +296,27 @@ def get_shared_gauth_creds():
         with open(target_path, "r") as f:
             gauth_data = json.load(f)
 
+        rt_hash = hashlib.sha256(
+            str(gauth_data.get("refresh_token") or "").encode()).hexdigest()
+        cache_key = (target_path, os.stat(target_path).st_mtime_ns, rt_hash)
+
+        with _shared_creds_lock:
+            if _shared_creds_cache["key"] == cache_key:
+                cached = _shared_creds_cache["creds"]
+                if cached is not None and cached.valid:
+                    return cached
+            return _build_and_refresh_shared_creds(target_path, gauth_data, cache_key)
+    except Exception as e:
+        print(f"[Auth] get_shared_gauth_creds error: {scrub_secrets(e)}")
+        return None
+
+def _build_and_refresh_shared_creds(target_path, gauth_data, cache_key):
+    """Build (or reuse) shared Credentials and refresh if expired.
+
+    Caller must hold _shared_creds_lock.
+    """
+    creds = _shared_creds_cache["creds"] if _shared_creds_cache["key"] == cache_key else None
+    if creds is None:
         client_id = None
         client_secret = None
         if os.path.exists(CLIENT_SECRETS_FILE):
@@ -320,18 +350,18 @@ def get_shared_gauth_creds():
             client_secret=client_secret,
             expiry=expiry
         )
-        if creds.expired and creds.refresh_token:
-            try:
-                creds.refresh(GoogleRequest())
-                print("[Auth] Shared gauth refreshed successfully")
-            except Exception as ref_err:
-                print(f"[Auth] Shared gauth refresh FAILED ({target_path}): "
-                      f"error_type={type(ref_err).__name__} detail={scrub_secrets(ref_err)}")
-                return None
-        return creds if creds.valid else None
-    except Exception as e:
-        print(f"[Auth] get_shared_gauth_creds error: {e}")
-        return None
+        _shared_creds_cache["key"] = cache_key
+        _shared_creds_cache["creds"] = creds
+
+    if creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(GoogleRequest())
+            print("[Auth] Shared gauth refreshed successfully")
+        except Exception as ref_err:
+            print(f"[Auth] Shared gauth refresh FAILED ({target_path}): "
+                  f"error_type={type(ref_err).__name__} detail={scrub_secrets(ref_err)}")
+            return None
+    return creds if creds.valid else None
 
 def get_creds(request: Request):
     # 1. Prefer shared platform gauth (cms.thesmart.cc SSO)
@@ -352,7 +382,8 @@ def get_creds(request: Request):
                     save_creds_to_session(request, creds)
                     print("[Auth] Refresh successful")
                 except Exception as refresh_err:
-                    print(f"[Auth] Refresh FAILED: {refresh_err}")
+                    print(f"[Auth] Refresh FAILED: error_type={type(refresh_err).__name__} "
+                          f"detail={scrub_secrets(refresh_err)}")
                     return None
             
             return creds
@@ -531,16 +562,24 @@ def fetch_subscriptions_internal(credentials, max_results=500):
     except Exception as e:
         print(f"[subscriptions] source=google-api status=UPSTREAM_FAIL "
               f"error_type={type(e).__name__} detail={scrub_secrets(e)}")
+        # A revoked-but-unexpired access token surfaces as HTTP 401 from the
+        # API, not as a RefreshError; both mean the user must sign in again.
+        auth_expired = (
+            isinstance(e, google.auth.exceptions.RefreshError)
+            or (isinstance(e, HttpError) and getattr(e.resp, "status", None) == 401)
+        )
         raise SubscriptionsUnavailable(
             type(e).__name__,
-            auth_expired=isinstance(e, google.auth.exceptions.RefreshError),
+            auth_expired=auth_expired,
         ) from e
 
 @app.get("/api/subscriptions")
 async def get_subscriptions(request: Request):
     creds = get_creds(request)
     if not creds or not creds.valid:
-        return {"error": "Not logged in"}
+        # login_required (not auth_expired): no creds at all could equally be
+        # a never-logged-in or logged-out user; the UI shows /login either way.
+        return {"error": "Not logged in", "login_required": True}
     
     try:
         subs = fetch_subscriptions_internal(creds)

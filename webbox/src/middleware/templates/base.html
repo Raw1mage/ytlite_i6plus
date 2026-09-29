@@ -1602,7 +1602,7 @@
                         + '<strong style="color:#ff6b6b;">無法取得訂閱清單</strong><br>'
                         + data.error
                         + '<br><span style="color:#c99;font-size:12px;">這不是「沒有訂閱」。'
-                        + (data.auth_expired === true ? '請<a href="/login" style="color:#8cf;">重新登入</a>。' : '')
+                        + ((data.auth_expired === true || data.login_required === true) ? '請<a href="/login" style="color:#8cf;">重新登入</a>。' : '')
                         + '</span></div>';
                     return;
                 }

@@ -89,7 +89,7 @@
             // Upstream failure must NOT look like 'no more videos'.
             if (data && data.error) {
                 isFinished = true;
-                showFeedError(data.error, data.auth_expired === true);
+                showFeedError(data.error, data.auth_expired === true || data.login_required === true);
                 return;
             }
 
