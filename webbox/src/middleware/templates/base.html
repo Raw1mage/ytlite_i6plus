@@ -1601,7 +1601,9 @@
                     list.innerHTML = '<div style="padding:15px;color:#ffb3b3;background:#3a1e1e;border:1px solid #7a3535;border-radius:6px;">'
                         + '<strong style="color:#ff6b6b;">無法取得訂閱清單</strong><br>'
                         + data.error
-                        + '<br><span style="color:#c99;font-size:12px;">這不是「沒有訂閱」。</span></div>';
+                        + '<br><span style="color:#c99;font-size:12px;">這不是「沒有訂閱」。'
+                        + (data.auth_expired === true ? '請<a href="/login" style="color:#8cf;">重新登入</a>。' : '')
+                        + '</span></div>';
                     return;
                 }
 

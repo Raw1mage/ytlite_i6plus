@@ -8,9 +8,11 @@ from starlette.middleware.sessions import SessionMiddleware
 import httpx
 import os
 import json
+import datetime
 from googleapiclient.errors import HttpError
 import google_auth_oauthlib.flow
 from google.oauth2.credentials import Credentials
+import google.auth.exceptions
 from google.auth.transport.requests import Request as GoogleRequest
 from urllib.parse import urlencode
 from urllib.parse import urlparse, parse_qs
@@ -26,8 +28,18 @@ class SubscriptionsUnavailable(Exception):
 
     Deliberately distinct from an empty list: 'the call failed' and
     'this user has no subscriptions' must never share one output.
+
+    auth_expired is True when the cause is a Google OAuth RefreshError
+    (e.g. invalid_grant): the user must sign in again; upstream is fine.
     """
-    pass
+    def __init__(self, error_type, auth_expired=False):
+        super().__init__(error_type)
+        self.auth_expired = auth_expired
+
+    def user_message(self):
+        if self.auth_expired:
+            return f"Google 登入授權已過期或被撤銷（{self}），請重新登入。"
+        return f"訂閱清單暫時無法取得（{self}）"
 
 
 @asynccontextmanager
@@ -289,20 +301,34 @@ def get_shared_gauth_creds():
         client_id = os.getenv("GOOGLE_CLIENT_ID", client_id)
         client_secret = os.getenv("GOOGLE_CLIENT_SECRET", client_secret)
 
+        # Without an expiry google-auth reports any stored access token as
+        # valid forever, so a stale file shadowed session login and only failed
+        # later inside the API call. expires_at is epoch ms; google-auth wants
+        # naive UTC. Missing/unparseable expires_at => treat as expired.
+        expires_at = gauth_data.get("expires_at")
+        if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
+            expiry = datetime.datetime.fromtimestamp(
+                expires_at / 1000, datetime.timezone.utc).replace(tzinfo=None)
+        else:
+            expiry = datetime.datetime(1970, 1, 1)
+
         creds = Credentials(
             token=gauth_data.get("access_token"),
             refresh_token=gauth_data.get("refresh_token"),
             token_uri="https://oauth2.googleapis.com/token",
             client_id=client_id,
-            client_secret=client_secret
+            client_secret=client_secret,
+            expiry=expiry
         )
-        if creds and creds.expired and creds.refresh_token:
+        if creds.expired and creds.refresh_token:
             try:
                 creds.refresh(GoogleRequest())
                 print("[Auth] Shared gauth refreshed successfully")
             except Exception as ref_err:
-                print(f"[Auth] Shared gauth refresh error: {ref_err}")
-        return creds if (creds and creds.valid) else None
+                print(f"[Auth] Shared gauth refresh FAILED ({target_path}): "
+                      f"error_type={type(ref_err).__name__} detail={scrub_secrets(ref_err)}")
+                return None
+        return creds if creds.valid else None
     except Exception as e:
         print(f"[Auth] get_shared_gauth_creds error: {e}")
         return None
@@ -505,7 +531,10 @@ def fetch_subscriptions_internal(credentials, max_results=500):
     except Exception as e:
         print(f"[subscriptions] source=google-api status=UPSTREAM_FAIL "
               f"error_type={type(e).__name__} detail={scrub_secrets(e)}")
-        raise SubscriptionsUnavailable(type(e).__name__) from e
+        raise SubscriptionsUnavailable(
+            type(e).__name__,
+            auth_expired=isinstance(e, google.auth.exceptions.RefreshError),
+        ) from e
 
 @app.get("/api/subscriptions")
 async def get_subscriptions(request: Request):
@@ -517,7 +546,8 @@ async def get_subscriptions(request: Request):
         subs = fetch_subscriptions_internal(creds)
     except SubscriptionsUnavailable as e:
         # Upstream failed. Do NOT return an empty list -- that is the bug this fixes.
-        return {"subscriptions": None, "error": f"訂閱清單暫時無法取得（{e}）"}
+        return {"subscriptions": None, "error": e.user_message(),
+                "auth_expired": e.auth_expired}
     return {"subscriptions": subs} # Return object to match frontend expectation
 
 import pydantic
@@ -643,8 +673,9 @@ async def get_videos(request: Request, category: str = "all", pageToken: str = "
                 except SubscriptionsUnavailable as e:
                     print(f"[get_videos] feed=ABORT reason=subscriptions_unavailable detail={e}")
                     return {"videos": [],
-                            "error": f"訂閱清單暫時無法取得（{e}）",
-                            "upstream_failed": True}
+                            "error": e.user_message(),
+                            "auth_expired": e.auth_expired,
+                            "upstream_failed": not e.auth_expired}
                 if subs:
                     # 2. Pick Random 10 Channels (Increased from 5 for better feed)
                     targets = random.sample(subs, k=min(len(subs), 10))
@@ -1171,7 +1202,7 @@ async def manage_subscriptions(request: Request):
         subs = fetch_subscriptions_internal(creds, max_results=200) # Fetch more for manager
     except SubscriptionsUnavailable as e:
         subs = []
-        subs_error = f"訂閱清單暫時無法取得（{e}）"
+        subs_error = e.user_message()
 
     items = []
     if subs:

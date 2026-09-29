@@ -136,8 +136,13 @@ if [[ "${TARGET}" == production ]]; then
     sudo tar -C /opt/ytlite_v3/user_db -czf - --exclude='downloads/*' . | ssh "${REMOTE}" 'tar -C /opt/ytlite_v3/user_db -xzf -' || true
   fi
 
-  # Ensure platform gauth credentials are present in user_db for SSO
-  if [[ -f "${HOME}/.config/opencode/gauth.json" ]] && ! run "test -f /opt/ytlite_v3/user_db/gauth.json"; then
+  # Sync platform gauth credentials into user_db for SSO on EVERY deploy.
+  # The local opencode gauth.json is the SSOT (kept refreshed by opencode);
+  # the prod copy is read-only to ytlite and never written back, so an
+  # unconditional overwrite cannot lose newer data. Sync-if-absent left prod
+  # holding a refresh token past its 7-day Testing-mode lifetime
+  # (BR_20260929_subscriptions-refresherror).
+  if [[ -s "${HOME}/.config/opencode/gauth.json" ]]; then
     log "syncing opencode gauth.json to ${REMOTE}:/opt/ytlite_v3/user_db/gauth.json"
     scp -qp "${HOME}/.config/opencode/gauth.json" "${REMOTE}:/opt/ytlite_v3/user_db/gauth.json"
   fi

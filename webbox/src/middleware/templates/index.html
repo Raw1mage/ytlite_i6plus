@@ -26,14 +26,17 @@
     let isFinished = false;
 
     // Upstream failure and 'genuinely no videos' must render DIFFERENTLY.
-    function showFeedError(msg) {
+    function showFeedError(msg, authExpired) {
         const box = document.getElementById('feed-error');
         const empty = document.getElementById('feed-empty');
         if (empty) empty.style.display = 'none';
         if (!box) return;
+        const hint = authExpired
+            ? '這不是「沒有影片」——Google 登入已失效，請<a href="/login" style="color:#8cf;">重新登入</a>。'
+            : '這不是「沒有影片」——上游服務目前無法回應，請稍後再試。';
         box.innerHTML = '<strong style="color:#ff6b6b;">無法載入影片</strong><br>'
             + msg
-            + '<br><span style="color:#c99; font-size:12px;">這不是「沒有影片」——上游服務目前無法回應，請稍後再試。</span>';
+            + '<br><span style="color:#c99; font-size:12px;">' + hint + '</span>';
         box.style.display = 'block';
     }
 
@@ -86,7 +89,7 @@
             // Upstream failure must NOT look like 'no more videos'.
             if (data && data.error) {
                 isFinished = true;
-                showFeedError(data.error);
+                showFeedError(data.error, data.auth_expired === true);
                 return;
             }
 
