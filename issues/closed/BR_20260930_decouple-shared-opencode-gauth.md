@@ -106,8 +106,27 @@ Remove the shared opencode login entirely. ytlite authenticates only through its
 
 - Phase 8 fixes R5 K1 (no cache without a loadable Thesmart client, main.py:426-430) and K2 (cms entry shows neither Login nor Logout, base.html:647/655/684/690).
 - VANS R6: PASS. L1 INFO: index.html:83-85 has a dead, ungated 401 -> /login redirect (/api/videos never returns 401); optional follow-up.
-- Awaiting user authorization to commit and deploy.
+- User authorized; DO committed 9583e37.
+
+## Deploy 9583e37 (2026-09-30): OK
+
+- Handler ran `scripts/deploy.sh production`, rc=0. It created client_secret_cms.json from the then-Thesmart client_secret.json, then restored the Project-Raw client_secret.json. .env holds SUBPATH_PREFIX=/ytlite, OAUTH_ALLOWED_BASE_URLS=https://ytlite.sob.com.tw and SHARED_GAUTH_BASE_URLS=https://cms.thesmart.cc/ytlite; ROOT_PATH was dropped. The container ytlite-middleware:9583e37 is healthy, and the gateway /ytlite route is published.
+- DO independent live check:
+  - sob / 200, /privacy 200;
+  - sob /login 307 with client_id=134400565981-4q4umu... and redirect_uri=https://ytlite.sob.com.tw/oauth2callback;
+  - cms /ytlite/ 200, /ytlite/login 400;
+  - cms /ytlite/api/subscriptions returned 86 subscriptions with no error.
+- Pending: user's real Google login on ytlite.sob.com.tw (subscriptions load and Logout shows). The first shared-gauth refresh with the real client_secret_cms.json has not happened yet, because the synced access token was still valid.
 
 ## Known constraint
 
 The session refresh tokens issued by the same OAuth client are also subject to the 7-day Testing-mode lifetime. Publishing the consent screen (GCP project gen-lang-client-0857568615 / 365331730319) is still required to avoid weekly re-login.
+
+## Closure (2026-09-30)
+
+- User confirmed the real Google login on https://ytlite.sob.com.tw/ works ("沒問題了"): subscriptions load and Logout shows.
+- Closed. Open follow-ups, not blocking:
+  - the Thesmart project may still be in Testing mode, which gives a 7-day refresh-token limit; recovery is a production re-deploy;
+  - dockerlab client_secret.json is mode 0644 (pre-existing);
+  - index.html:83-85 has a dead, ungated 401 redirect (VANS R6 L1);
+  - possible session-cookie name collision on cms.thesmart.cc (VANS R5 I2, unverified).
