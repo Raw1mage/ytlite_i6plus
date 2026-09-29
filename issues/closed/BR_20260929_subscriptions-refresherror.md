@@ -67,6 +67,29 @@ The UI copy attributes it to "upstream service unavailable", which is misleading
   - R2-3 INFO: stat-after-read TOCTOU. It self-heals at expiry.
   - R2-4 LOW, pre-existing: main.py:149, :329, :379, :391, :649/:652 are unscrubbed. :650/:653 return str(e) to the client.
 
+## Deploy 7b04b70 (2026-09-29)
+
+- User authorized the commit and deploy. The handler ran `scripts/deploy.sh production` unmodified: rc=0.
+- DO re-checked at 16:00Z:
+  - image ytlite-middleware:7b04b70, started 15:59:27Z, healthy; `_shared_creds_lock` is present in /app/main.py.
+  - /api/subscriptions: HTTP 200, count=86.
+  - 0 RefreshError or refresh FAILED lines in the last 10 min.
+  - Prod refresh-token sha matches local.
+- Not yet observed: the F2 post-TTL behaviour (one refresh, then reuse). The access token expires at 16:48:52Z; a recheck is scheduled for 16:55Z (cron 8484e016).
+- F3 runtime paths are unexercised, because prod creds are healthy.
+- Follow-up: BR_20260929_auth-log-scrub-and-dead-login-hint (R2-1, R2-4).
+- Recurrence risk is outside code: the OAuth consent screen is in Testing mode, and the refresh token expires around 2026-10-06 unless it is published or redeployed.
+
+## F2 post-TTL recheck (cron 8484e016, 2026-09-29 ~16:56Z): PASS
+
+- 4 requests after token expiry: all HTTP 200, count=86.
+- Logs: exactly 1 `[Auth] Shared gauth refreshed successfully` in 20 min; 0 refresh FAILED; 0 RefreshError. The cache serves the rest.
+
+## Disposition
+
+- Verified and effective on prod (7b04b70).
+- The shared-gauth mechanism this BR hardened is being removed entirely by BR_20260930_decouple-shared-opencode-gauth (user ruling 2026-09-30). The remaining work continues there, together with BR_20260929_auth-log-scrub-and-dead-login-hint.
+
 ## Acceptance
 
 - RCA names the exact OAuth error string from logs (`invalid_grant` / `unauthorized_client` / other) and which creds path (shared vs session) failed.
