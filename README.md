@@ -23,8 +23,18 @@
    ```
 4. 啟動中介層（預設連到 `http://invidious:3000`；需要時可覆寫 `INVIDIOUS_API_URL`）：
    ```bash
+   SESSION_SECRET_KEY="$(openssl rand -hex 32)" \
+   OAUTH_ALLOWED_BASE_URLS="http://localhost:1214,http://127.0.0.1:1214" \
    python3 -m uvicorn src.middleware.main:app --host 0.0.0.0 --port 1214 --reload
    ```
+   - `SESSION_SECRET_KEY` 必填，未設定時服務拒絕啟動；`OAUTH_ALLOWED_BASE_URLS` 未列入的網址無法登入。
+   - 在 `webbox/` 執行 `docker compose` 時，`webbox/.env` 必須含 `SESSION_SECRET_KEY`；執行一次 `bash scripts/deploy.sh staging` 會自動產生。
+   - 同一服務同時回應根路徑 `/` 與子路徑 `/ytlite/`（`SUBPATH_PREFIX`，預設 `/ytlite`），連結依請求路徑自動帶前綴。
+
+## 正式入口
+同一個容器、共用資料，兩個獨立入口：
+- `https://ytlite.sob.com.tw/`：根路徑，ytlite 自有 Google 登入（GCP Project-Raw client，回呼 `https://ytlite.sob.com.tw/oauth2callback`）。
+- `https://cms.thesmart.cc/ytlite/`：經 opencode gateway 的 `/ytlite` 子路徑，使用 cms 平台的共用 Google 憑證（`gauth.json`，由 `scripts/deploy.sh` 每次正式部署同步到 dockerlab 的 `user_db/`），以 `client_secret_cms.json`（Thesmart client）刷新。此入口不提供登入（不顯示登入連結，`/ytlite/login` 回 400），由 `SHARED_GAUTH_BASE_URLS` 指定。
 5. Safari 開啟 `http://<主機 IP>:1214`，加入主畫面即可全螢幕使用。
 
 ## 核心功能

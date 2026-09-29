@@ -60,13 +60,15 @@ services:
     environment:
       INVIDIOUS_API_URL: http://invidious:3000
       PORT: 8080
-      ROOT_PATH: "${ROOT_PATH:-/ytlite}"
-      CLIENT_BASE_URL: "${CLIENT_BASE_URL:-https://cms.thesmart.cc/ytlite}"
+      SUBPATH_PREFIX: "${SUBPATH_PREFIX:-/ytlite}"
+      SHARED_GAUTH_BASE_URLS: "${SHARED_GAUTH_BASE_URLS:-}"
+      OAUTH_ALLOWED_BASE_URLS: "${OAUTH_ALLOWED_BASE_URLS:?set in .env}"
+      SESSION_SECRET_KEY: "${SESSION_SECRET_KEY:?set in .env}"
     depends_on:
       invidious:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080$${ROOT_PATH:-/ytlite}/healthz || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5

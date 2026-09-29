@@ -67,11 +67,12 @@ services:
     volumes:
       - ./src/middleware:/app
       - /opt/ytlite_v3/user_db:/app/data
-      - /home/pkcs12/.config/opencode:/app/config/opencode:ro
     environment:
       INVIDIOUS_API_URL: http://invidious:3000 # Internal Docker network
       PORT: 8080
-      ROOT_PATH: "${ROOT_PATH:-/ytlite}"
-      CLIENT_BASE_URL: "${CLIENT_BASE_URL:-https://cms.thesmart.cc/ytlite}"
+      SUBPATH_PREFIX: "${SUBPATH_PREFIX:-/ytlite}"
+      SHARED_GAUTH_BASE_URLS: "${SHARED_GAUTH_BASE_URLS:-}"
+      OAUTH_ALLOWED_BASE_URLS: "${OAUTH_ALLOWED_BASE_URLS:-http://localhost:1214,http://127.0.0.1:1214}"
+      SESSION_SECRET_KEY: "${SESSION_SECRET_KEY:?set SESSION_SECRET_KEY in webbox/.env}"
     depends_on:
       - invidious

@@ -123,7 +123,7 @@ graph TD
 本專案正式生產環境已遷移至 **dockerlab (PVE CT 105, 192.168.100.141)**，並透過 `scripts/deploy.sh` 達成 WSL 建置與遠端自動化交付（比照 `cisopro` 標準管線）。
 
 - **冷熱儲存分離標準架構 (Cold/Hot Storage Separation)**：
-  - **本地 SSD 區 (`/opt/ytlite_v3/user_db`)**：掛載至容器內 `/app/data`，存放 SQLite (`ai_studio.sqlite3`)、Session 檔 (`sessions/`)、使用者偏好 (`users/`) 與 OAuth 憑證 (`client_secret.json`、`gauth.json`)。確保 POSIX lock 與 WAL 正常運作，嚴禁放於 NFS。PostgreSQL 數據同樣保留於本地 SSD (`/opt/ytlite_v3/postgres_data`)。
+  - **本地 SSD 區 (`/opt/ytlite_v3/user_db`)**：掛載至容器內 `/app/data`，存放 SQLite (`ai_studio.sqlite3`)、Session 檔 (`sessions/`)、使用者偏好 (`users/`) 與 OAuth 用戶端設定 (`client_secret.json`)。使用者登入憑證只存於 `sessions/`（ytlite 自有 `/login` 流程），不依賴任何外部平台憑證。確保 POSIX lock 與 WAL 正常運作，嚴禁放於 NFS。PostgreSQL 數據同樣保留於本地 SSD (`/opt/ytlite_v3/postgres_data`)。
   - **NAS 業務大檔區 (`/mnt/nas/ytlite/downloads`)**：透過 `rawdb` NFS 穿透（PVE CT 105 bind-mount `/mnt/pve/rawdb/static`，由軟連結 `/mnt/nas/ytlite -> /mnt/static/ytlite` 承接），掛載至容器內 `/app/data/downloads`，影音大檔直接持久化至 42TB NAS 儲存池。
 - **發布管線與配置 (`scripts/deploy.sh`)**：
   - 支援 `staging` (WSL 本地開發環境) 與 `production` (dockerlab 遠端交付)。
@@ -133,23 +133,17 @@ graph TD
     - `ytlite-engine` (Invidious 代理): `192.168.100.141:1215` (對應 container 3000)
     - `ytlite-postgres` (PostgreSQL 14): `192.168.100.141:1216` (對應 container 5432)
     - `ytlite-companion` (Invidious Companion): 內部 bridge 容器網路
-- **網路隔離與閘道路由 (OpenCode Gateway Routing Registry)**：
-  - 外部進入點對外統一由 OpenCode C Gateway 轉發：
-    - **Registry 宣告 (`~/.config/web_registry.json`)**：
-      ```json
-      {
-        "entryName": "ytlite",
-        "projectRoot": "/home/pkcs12/projects/ytlite",
-        "publicBasePath": "/ytlite",
-        "prefix": "/ytlite",
-        "host": "192.168.100.141",
-        "primaryPort": 1214,
-        "webctlPath": "/home/pkcs12/projects/ytlite/scripts/deploy.sh",
-        "enabled": true,
-        "access": "public",
-        "autostart": true,
-        "description": "YT Lite v3 舊設備專用輕量串流與下載（FastAPI + Invidious；gateway /ytlite → 127.0.0.1:1214）"
-      }
-      ```
-    - **Gateway 路由發布**：透過 Gateway ctl.sock 發布路由 `/ytlite` → `192.168.100.141:1214`（`auth: 0` public）。
-    - **前端與驗證整合 (Shared GAuth SSOT)**：前端全域注入 `window.ROOT_PATH`，透過透明 `fetch` wrapper 與動態超連結自動組裝子路徑；後端直接掛載並共享 `/opt/ytlite_v3/user_db/gauth.json`，實現單一登入 (SSO)。
+- **對外入口 (Public Entries)**：同一個容器、共用資料，兩個獨立入口：
+  - `https://ytlite.sob.com.tw/`：Synology NAS nginx 終結 TLS 後直接轉發至 `192.168.100.141:1214`，服務於根路徑，使用 ytlite 自有登入。
+  - `https://cms.thesmart.cc/ytlite/`：經 WSL 上的 opencode gateway 路由 `/ytlite` → `192.168.100.141:1214`（`auth: 0`，前綴保留轉發），並登錄於 `~/.config/web_registry.json` 的 `ytlite` 項目；`scripts/deploy.sh` 每次部署更新兩者。此入口使用 cms 平台的共用 Google 憑證，不提供登入。
+  - 前綴逐請求判定：路徑以 `SUBPATH_PREFIX`（預設 `/ytlite`，任何 Host 皆適用）開頭者，middleware 剝除前綴並設 `scope["root_path"]`；其餘為根路徑。`redirect_to()`、模板 `root_path`（context processor）、`window.ROOT_PATH` 與 OAuth base URL 皆取自該請求的 root_path。舊的全域 `ROOT_PATH` 已移除。
+- **驗證 (Auth)**：
+  - `ytlite.sob.com.tw` 入口使用 ytlite 自有 Google OAuth 登入（`/login` → `/oauth2callback`，憑證存於 `SESSION_DIR`）。`cms.thesmart.cc/ytlite` 入口只使用共用平台憑證：請求的 base（scheme://Host + 前綴）列於 `SHARED_GAUTH_BASE_URLS`（正式：`https://cms.thesmart.cc/ytlite`，預設空）時，`get_creds()` 只讀 `/app/data/gauth.json`（dockerlab `user_db/gauth.json`）；其餘請求（含 sob 主機的 `/ytlite` 鏡像與 localhost）只用自有 session，兩者互不 fallback。
+  - 共用憑證的 token 由 Thesmart client（`365331730319-nsn3…`）核發，刷新時使用固定檔名 `client_secret_cms.json`（缺檔或 client_id 不符時於 log 明確報錯，不印密鑰），而非 `client_secret.json`（Project-Raw）。`scripts/deploy.sh` 在還原 Project-Raw 之前，於遠端由目前的 `client_secret.json` 或 `client_secret.json.bak_thesmart_*` 建立此檔，找不到即中止部署。
+  - `gauth.json` 於每次正式部署以 `scp -qp` 由 WSL `~/.config/opencode/gauth.json` 同步（非空才同步），ytlite 只讀不回寫。
+  - 此入口 `login_enabled` 為 false：不顯示登入連結，憑證失效時提示需由平台重新授權；`/ytlite/login` 因不在 `OAUTH_ALLOWED_BASE_URLS` 而回 400。
+  - 注意：gateway 路由為 `auth: 0`，任何能連到此入口的人都以平台帳號身分操作（既有暴露，本 BR 未改變）。
+  - OAuth client：GCP 專案 Project-Raw（`gen-lang-client-0547623915`）的 client `134400565981-4q4umuvvct9obp4gd728c231c10jv9no`，redirect URI `https://ytlite.sob.com.tw/oauth2callback`（開發用 `http://localhost:1214/oauth2callback`、`http://127.0.0.1:1214/oauth2callback`）。`scripts/deploy.sh` 在 dockerlab 上確保 `client_secret.json` 為此 client。
+  - redirect URI 依請求來源（NAS 送來的 `Host` + `X-Forwarded-Proto`）推導為 `<base>/oauth2callback`，`<base>` 必須列於 `OAUTH_ALLOWED_BASE_URLS`（正式：`https://ytlite.sob.com.tw`），不在清單即拒絕，無預設網址。
+  - Session 簽章金鑰 `SESSION_SECRET_KEY` 由 `scripts/deploy.sh` 於 `.env` 僅在缺少時產生，未設定則服務拒絕啟動。
+  - 已移除共用 opencode 平台憑證（gauth.json）路徑（BR_20260930_decouple-shared-opencode-gauth）。

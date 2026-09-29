@@ -400,7 +400,7 @@
         // and gives us no completion callback, so we cannot know whether the file
         // reached the device. Reporting success here would let the caller delete the
         // server's only copy on a guess.
-        const url = `/api/download_file/${jobId}`;
+        const url = (window.ROOT_PATH || '') + `/api/download_file/${jobId}`;
         const a = document.createElement('a');
         a.style.display = 'none';
         a.href = url;

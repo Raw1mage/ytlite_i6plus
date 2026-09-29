@@ -36,20 +36,20 @@ case "${TARGET}" in
     REMOTE=""
     STATE_DIR="${REPO_DIR}/webbox"
     INSTANCE="ytlite"
-    BASE_PATH="/ytlite"
     LISTEN_PORT=1214
     INVIDIOUS_PORT=1215
     POSTGRES_PORT=1216
+    BASE_PATH="/ytlite"
     TAG="${YTLITE_IMAGE_TAG:-${GIT_SHA}${DIRTY}-staging}"
     ;;
   production)
     REMOTE="${YTLITE_DEPLOY_HOST:-dockerlab}"
     STATE_DIR="/opt/ytlite"
     INSTANCE="ytlite"
-    BASE_PATH="/ytlite"
     LISTEN_PORT=1214
     INVIDIOUS_PORT=1215
     POSTGRES_PORT=1216
+    BASE_PATH="/ytlite"
     TAG="${YTLITE_IMAGE_TAG:-${GIT_SHA}${DIRTY}}"
     if [[ -n "${DIRTY}" && "${ALLOW_DIRTY}" == 0 ]]; then
       die "working tree has uncommitted changes under webbox/ or BUILD/ — commit first (or --allow-dirty). Test on staging instead: scripts/deploy.sh staging"
@@ -64,8 +64,6 @@ case "${TARGET}" in
     REMOTE="${YTLITE_DEPLOY_HOST:-dockerlab}"
     echo "=== Production (dockerlab: ${REMOTE}) ==="
     ssh "${REMOTE}" "cd /opt/ytlite && docker compose ps" 2>/dev/null || true
-    echo "=== Gateway Route ==="
-    cat /etc/opencode/web_routes.conf 2>/dev/null | grep ytlite || true
     exit 0
     ;;
   *)
@@ -115,7 +113,8 @@ if [[ "${TARGET}" == production ]]; then
   if ! run "test -f ${STATE_DIR}/.env"; then
     log "initializing .env from local webbox/.env"
     put "${REPO_DIR}/webbox/.env" "${STATE_DIR}/.env"
-    run "chmod 600 ${STATE_DIR}/.env"
+    # Never carry the staging session key to production; prod generates its own.
+    run "sed -i '/^SESSION_SECRET_KEY=/d' ${STATE_DIR}/.env && chmod 600 ${STATE_DIR}/.env"
   fi
 
   # Pin environment configuration in remote .env
@@ -125,23 +124,79 @@ if [[ "${TARGET}" == production ]]; then
     && grep -q '^LISTEN_PORT=' .env || echo 'LISTEN_PORT=${LISTEN_PORT}' >> .env \
     && grep -q '^INVIDIOUS_PORT=' .env || echo 'INVIDIOUS_PORT=${INVIDIOUS_PORT}' >> .env \
     && grep -q '^POSTGRES_PORT=' .env || echo 'POSTGRES_PORT=${POSTGRES_PORT}' >> .env \
-    && grep -q '^ROOT_PATH=' .env || echo 'ROOT_PATH=${BASE_PATH}' >> .env \
+    && sed -i '/^ROOT_PATH=/d' .env \
+    && grep -q '^SUBPATH_PREFIX=' .env && sed -i 's|^SUBPATH_PREFIX=.*|SUBPATH_PREFIX=${BASE_PATH}|' .env || echo 'SUBPATH_PREFIX=${BASE_PATH}' >> .env \
     && grep -q '^USER_DB_DIR=' .env || echo 'USER_DB_DIR=/opt/ytlite_v3/user_db' >> .env \
     && grep -q '^POSTGRES_DATA_DIR=' .env || echo 'POSTGRES_DATA_DIR=/opt/ytlite_v3/postgres_data' >> .env \
-    && grep -q '^DOWNLOADS_DIR=' .env || echo 'DOWNLOADS_DIR=/mnt/nas/ytlite/downloads' >> .env"
+    && grep -q '^DOWNLOADS_DIR=' .env || echo 'DOWNLOADS_DIR=/mnt/nas/ytlite/downloads' >> .env \
+    && grep -q '^OAUTH_ALLOWED_BASE_URLS=' .env && sed -i 's|^OAUTH_ALLOWED_BASE_URLS=.*|OAUTH_ALLOWED_BASE_URLS=https://ytlite.sob.com.tw|' .env || echo 'OAUTH_ALLOWED_BASE_URLS=https://ytlite.sob.com.tw' >> .env \
+    && grep -q '^SHARED_GAUTH_BASE_URLS=' .env && sed -i 's|^SHARED_GAUTH_BASE_URLS=.*|SHARED_GAUTH_BASE_URLS=https://cms.thesmart.cc${BASE_PATH}|' .env || echo 'SHARED_GAUTH_BASE_URLS=https://cms.thesmart.cc${BASE_PATH}' >> .env"
 
-  # Initial data migration check (if remote user_db is empty)
+  # Session signing key: generated on the remote host only if absent, never
+  # printed or copied off it. Rotating it invalidates every existing session.
+  run "cd ${STATE_DIR} \
+    && if ! grep -q '^SESSION_SECRET_KEY=.' .env; then \
+         k=\"\$(openssl rand -hex 32)\" && printf '%s' \"\$k\" | grep -Eqx '[0-9a-f]{64}' \
+           || { echo 'ERROR: openssl did not produce a 64-hex SESSION_SECRET_KEY; .env unchanged' >&2; exit 1; }; \
+         printf 'SESSION_SECRET_KEY=%s\n' \"\$k\" >> .env && echo 'generated SESSION_SECRET_KEY'; \
+       fi \
+    && chmod 600 .env"
+
+  # Initial data migration check (if remote user_db is empty). client_secret*.json
+  # (incl. client_secret_cms.json) is excluded: the WSL copy is the Thesmart
+  # client, and both client files are set up below, after this migration, from
+  # files kept on dockerlab.
   if ! run "test -f /opt/ytlite_v3/user_db/ai_studio.sqlite3" && [[ -d "/opt/ytlite_v3/user_db" ]]; then
     log "migrating local SSD state to ${REMOTE}:/opt/ytlite_v3/user_db via tar stream"
-    sudo tar -C /opt/ytlite_v3/user_db -czf - --exclude='downloads/*' . | ssh "${REMOTE}" 'tar -C /opt/ytlite_v3/user_db -xzf -' || true
+    sudo tar -C /opt/ytlite_v3/user_db -czf - --exclude='downloads/*' --exclude='client_secret*.json' . | ssh "${REMOTE}" 'tar -C /opt/ytlite_v3/user_db -xzf -' || true
   fi
 
-  # Sync platform gauth credentials into user_db for SSO on EVERY deploy.
-  # The local opencode gauth.json is the SSOT (kept refreshed by opencode);
-  # the prod copy is read-only to ytlite and never written back, so an
-  # unconditional overwrite cannot lose newer data. Sync-if-absent left prod
-  # holding a refresh token past its 7-day Testing-mode lifetime
-  # (BR_20260929_subscriptions-refresherror).
+  # cms entry refresh client: the shared gauth.json token was issued by the
+  # Thesmart client, so it is refreshed with that client, kept as the fixed-name
+  # client_secret_cms.json. Must run BEFORE the Project-Raw restore below
+  # overwrites client_secret.json. Sourced on the remote only (never via WSL,
+  # never printed): current client_secret.json if it is Thesmart, else the
+  # newest client_secret.json.bak_thesmart_*, else fail. Idempotent.
+  CMS_CLIENT_ID="365331730319-nsn324jfgc9m19bpq88kj3p9920bul9h"
+  run "cd /opt/ytlite_v3/user_db \
+    && cid() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get(\"web\") or d.get(\"installed\") or {}).get(\"client_id\", \"\"))' \"\$1\"; } \
+    && case \"\$(cid client_secret_cms.json 2>/dev/null)\" in \
+         ${CMS_CLIENT_ID}*) echo 'client_secret_cms.json already holds the Thesmart client' ;; \
+         *) src=''; \
+            case \"\$(cid client_secret.json 2>/dev/null)\" in ${CMS_CLIENT_ID}*) src=client_secret.json ;; esac; \
+            if test -z \"\$src\"; then \
+              for f in \$(ls -1t client_secret.json.bak_thesmart_* 2>/dev/null); do \
+                case \"\$(cid \"\$f\" 2>/dev/null)\" in ${CMS_CLIENT_ID}*) src=\"\$f\"; break ;; esac; \
+              done; \
+            fi; \
+            test -n \"\$src\" \\
+              || { echo 'ERROR: no Thesmart client (client_secret.json or .bak_thesmart_*) to create client_secret_cms.json' >&2; exit 1; }; \
+            cp -p \"\$src\" client_secret_cms.json && chmod 600 client_secret_cms.json \\
+              && echo \"created client_secret_cms.json from \$src\" ;; \
+       esac"
+
+  # OAuth client: ytlite.sob.com.tw uses its own Project-Raw client
+  # (redirect https://ytlite.sob.com.tw/oauth2callback). Restored on the remote
+  # from the kept backup; the secret never leaves dockerlab and is never printed.
+  # Idempotent: skipped once client_secret.json already holds that client.
+  SOB_CLIENT_ID="134400565981-4q4umuvvct9obp4gd728c231c10jv9no"
+  run "cd /opt/ytlite_v3/user_db \
+    && cid() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get(\"web\") or d.get(\"installed\") or {}).get(\"client_id\", \"\"))' \"\$1\"; } \
+    && case \"\$(cid client_secret.json 2>/dev/null)\" in \
+         ${SOB_CLIENT_ID}*) echo 'client_secret.json already holds the Project-Raw client' ;; \
+         *) test -f client_secret.json.bak_sob_com_tw \
+              || { echo 'ERROR: client_secret.json.bak_sob_com_tw missing; cannot restore Project-Raw client' >&2; exit 1; }; \
+            case \"\$(cid client_secret.json.bak_sob_com_tw)\" in ${SOB_CLIENT_ID}*) ;; \
+              *) echo 'ERROR: client_secret.json.bak_sob_com_tw is not the Project-Raw client' >&2; exit 1 ;; esac; \
+            if test -f client_secret.json; then cp -p client_secret.json \"client_secret.json.bak_thesmart_\$(date +%Y%m%d-%H%M%S)\"; fi; \
+            cp -p client_secret.json.bak_sob_com_tw client_secret.json \
+              && echo 'restored Project-Raw client_secret.json (previous kept as .bak_thesmart_*)' ;; \
+       esac"
+
+  # Sync platform gauth credentials into user_db on EVERY deploy; used only by
+  # the cms.thesmart.cc/ytlite entry (SHARED_GAUTH_BASE_URLS). The local opencode
+  # gauth.json is the SSOT (kept refreshed by opencode); the prod copy is
+  # read-only to ytlite and never written back.
   if [[ -s "${HOME}/.config/opencode/gauth.json" ]]; then
     log "syncing opencode gauth.json to ${REMOTE}:/opt/ytlite_v3/user_db/gauth.json"
     scp -qp "${HOME}/.config/opencode/gauth.json" "${REMOTE}:/opt/ytlite_v3/user_db/gauth.json"
@@ -156,10 +211,10 @@ if [[ "${TARGET}" == production ]]; then
   log "starting services on ${REMOTE}"
   run "cd ${STATE_DIR} && docker compose up -d --remove-orphans && docker compose ps"
 
-  log "waiting for health check on ${REMOTE}:${LISTEN_PORT}${BASE_PATH}/healthz"
+  log "waiting for health check on ${REMOTE}:${LISTEN_PORT}/healthz"
   HEALTHY=0
   for _ in $(seq 1 30); do
-    if curl -fsS "http://${REMOTE}:${LISTEN_PORT}${BASE_PATH}/healthz" >/dev/null 2>&1; then
+    if curl -fsS "http://${REMOTE}:${LISTEN_PORT}/healthz" >/dev/null 2>&1; then
       HEALTHY=1
       break
     fi
@@ -167,13 +222,16 @@ if [[ "${TARGET}" == production ]]; then
   done
 
   if (( HEALTHY == 0 )); then
-    die "health check failed on http://${REMOTE}:${LISTEN_PORT}${BASE_PATH}/healthz"
+    die "health check failed on http://${REMOTE}:${LISTEN_PORT}/healthz"
   fi
   log "FastAPI health check passed!"
 
   log "verifying Invidious on port ${INVIDIOUS_PORT}"
   curl -fsS "http://${REMOTE}:${INVIDIOUS_PORT}/" >/dev/null 2>&1 && log "Invidious responding OK!" || warn "Invidious starting up..."
 
+  # Two public entries on this one container:
+  #   https://ytlite.sob.com.tw/      NAS reverse proxy -> 192.168.100.141:1214, root path
+  #   https://cms.thesmart.cc/ytlite/ opencode gateway route below (prefix kept)
   # Update Gateway Routing and web_registry.json
   log "updating gateway routing and web_registry.json"
   PROD_HOST_IP="192.168.100.141"
@@ -197,7 +255,9 @@ if [[ "${TARGET}" == production ]]; then
   fi
 
   log "Deployment completed successfully!"
-  log "FastAPI: http://${PROD_HOST_IP}:${LISTEN_PORT}${BASE_PATH}/"
+  log "Public (own login): https://ytlite.sob.com.tw/"
+  log "Public (cms platform auth): https://cms.thesmart.cc${BASE_PATH}/"
+  log "FastAPI: http://${PROD_HOST_IP}:${LISTEN_PORT}/"
   log "Invidious: http://${PROD_HOST_IP}:${INVIDIOUS_PORT}/"
   log "PostgreSQL: ${PROD_HOST_IP}:${POSTGRES_PORT}"
   log "Gateway Proxy: http://127.0.0.1:1080${BASE_PATH}/"
@@ -206,21 +266,33 @@ else
   log "deploying to staging locally"
   cd "${STATE_DIR}"
   grep -q '^YTLITE_IMAGE=' .env && sed -i 's|^YTLITE_IMAGE=.*|YTLITE_IMAGE=${IMAGE}|' .env || echo 'YTLITE_IMAGE=${IMAGE}' >> .env
+  # Staging session signing key: generated locally, only if absent, never
+  # printed. Independent of the production key (which lives only on the remote).
+  if ! grep -q '^SESSION_SECRET_KEY=.' .env; then
+    new_key="$(openssl rand -hex 32)" || die "openssl rand failed; ${STATE_DIR}/.env unchanged"
+    [[ "${new_key}" =~ ^[0-9a-f]{64}$ ]] || die "openssl did not produce a 64-hex SESSION_SECRET_KEY; ${STATE_DIR}/.env unchanged"
+    printf 'SESSION_SECRET_KEY=%s\n' "${new_key}" >> .env
+    unset new_key
+    log "generated staging SESSION_SECRET_KEY in ${STATE_DIR}/.env"
+  fi
+  chmod 600 .env
   docker compose -f docker-compose.yml up -d --remove-orphans
   docker compose ps
 
-  log "waiting for health check on http://127.0.0.1:${LISTEN_PORT}${BASE_PATH}/healthz"
+  log "waiting for health check on http://127.0.0.1:${LISTEN_PORT}/healthz"
   for _ in $(seq 1 20); do
-    if curl -fsS "http://127.0.0.1:${LISTEN_PORT}${BASE_PATH}/healthz" >/dev/null 2>&1; then
+    if curl -fsS "http://127.0.0.1:${LISTEN_PORT}/healthz" >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
 
+  # Staging serves root (own login, allowlisted for localhost:1214 /
+  # 127.0.0.1:1214) and the ${BASE_PATH} gateway entry, like production.
   CTL_SOCK="/run/opencode-gateway/ctl.sock"
   if [[ -S "${CTL_SOCK}" ]]; then
     echo '{"action":"remove","prefix":"'"${BASE_PATH}"'"}' | socat - "UNIX-CONNECT:${CTL_SOCK}" >/dev/null 2>&1 || true
     echo '{"action":"publish","prefix":"'"${BASE_PATH}"'","host":"127.0.0.1","port":'"${LISTEN_PORT}"',"auth":0}' | socat - "UNIX-CONNECT:${CTL_SOCK}" >/dev/null 2>&1 || true
   fi
-  log "staging live: http://127.0.0.1:${LISTEN_PORT}${BASE_PATH}/"
+  log "staging live: http://127.0.0.1:${LISTEN_PORT}/ and http://127.0.0.1:${LISTEN_PORT}${BASE_PATH}/"
 fi

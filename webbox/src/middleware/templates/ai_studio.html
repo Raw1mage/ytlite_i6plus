@@ -633,7 +633,7 @@
     window.addEventListener('beforeunload', () => {
         // Best effort: do not lose decisions made in the last few keystrokes.
         if (aisPending.length) navigator.sendBeacon(
-            '/api/v1/ai-studio/review',
+            (window.ROOT_PATH || '') + '/api/v1/ai-studio/review',
             new Blob([JSON.stringify({ reviews: aisPending, topicId: AI_PROFILE.id })],
                 { type: 'application/json' })
         );
