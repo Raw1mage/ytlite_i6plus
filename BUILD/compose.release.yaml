@@ -64,6 +64,9 @@ services:
       SHARED_GAUTH_BASE_URLS: "${SHARED_GAUTH_BASE_URLS:-}"
       OAUTH_ALLOWED_BASE_URLS: "${OAUTH_ALLOWED_BASE_URLS:?set in .env}"
       SESSION_SECRET_KEY: "${SESSION_SECRET_KEY:?set in .env}"
+      # Service audio API (/api/audio/*). Empty tokens => 503 (fail closed).
+      YTLITE_SERVICE_TOKENS: "${YTLITE_SERVICE_TOKENS:-}"
+      YTLITE_SERVICE_IP_ALLOWLIST: "${YTLITE_SERVICE_IP_ALLOWLIST:-}"
     depends_on:
       invidious:
         condition: service_started

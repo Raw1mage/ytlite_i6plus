@@ -35,6 +35,7 @@
 同一個容器、共用資料，兩個獨立入口：
 - `https://ytlite.sob.com.tw/`：根路徑，ytlite 自有 Google 登入（GCP Project-Raw client，回呼 `https://ytlite.sob.com.tw/oauth2callback`）。
 - `https://cms.thesmart.cc/ytlite/`：經 opencode gateway 的 `/ytlite` 子路徑，使用 cms 平台的共用 Google 憑證（`gauth.json`，由 `scripts/deploy.sh` 每次正式部署同步到 dockerlab 的 `user_db/`），以 `client_secret_cms.json`（Thesmart client）刷新。此入口不提供登入（不顯示登入連結，`/ytlite/login` 回 400），由 `SHARED_GAUTH_BASE_URLS` 指定。
+- 服務音訊 API（LAN，`http://192.168.100.141:1214/api/audio/*`）：供 baoserver 搜尋與串流純音訊 M4A（itag 140，支援 Range），需 `Authorization: Bearer <token>`，可再以來源 IP 限制。設定 `YTLITE_SERVICE_TOKENS`／`YTLITE_SERVICE_IP_ALLOWLIST`（未設 token 時回 503）；部署時以 `bash scripts/deploy.sh production --service-token=<name> --service-ip-allowlist=<ip>` 產生／設定，token 只存於目標 `.env`。細節見 `docs/ARCHITECTURE.md` §2.1。
 5. Safari 開啟 `http://<主機 IP>:1214`，加入主畫面即可全螢幕使用。
 
 ## 核心功能

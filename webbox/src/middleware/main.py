@@ -1762,3 +1762,14 @@ async def ai_studio_review(body: ReviewRequest):
 async def ai_studio_stats(topic: str = ai_studio.DEFAULT_TOPIC_ID):
     profile = _resolve_topic(topic)
     return {"status": "ok", **ai_store.topic_stats(profile["id"])}
+
+
+# --- Service audio API for baoserver (BR_20261203_baoserver-audio-api) -------
+# Bearer-token (+ optional socket-peer IP allowlist) routes under /api/audio/*;
+# no session/OAuth involvement. PeerCaptureMiddleware is added LAST so it is
+# the outermost middleware and sees scope["client"] before
+# ProxyHeadersMiddleware(trusted_hosts="*") rewrites it from X-Forwarded-For.
+import audio_api
+
+app.include_router(audio_api.router)
+app.add_middleware(audio_api.PeerCaptureMiddleware)

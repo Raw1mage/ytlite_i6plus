@@ -74,5 +74,8 @@ services:
       SHARED_GAUTH_BASE_URLS: "${SHARED_GAUTH_BASE_URLS:-}"
       OAUTH_ALLOWED_BASE_URLS: "${OAUTH_ALLOWED_BASE_URLS:-http://localhost:1214,http://127.0.0.1:1214}"
       SESSION_SECRET_KEY: "${SESSION_SECRET_KEY:?set SESSION_SECRET_KEY in webbox/.env}"
+      # Service audio API (/api/audio/*). Empty tokens => 503 (fail closed).
+      YTLITE_SERVICE_TOKENS: "${YTLITE_SERVICE_TOKENS:-}"
+      YTLITE_SERVICE_IP_ALLOWLIST: "${YTLITE_SERVICE_IP_ALLOWLIST:-}"
     depends_on:
       - invidious

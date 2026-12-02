@@ -8,20 +8,62 @@
 #   --no-build      reuse the image tag already present on the target
 #   --allow-dirty   production only: deploy from an uncommitted working tree
 #   --skip-tests    production only: skip pre-deploy sanity checks
+#   --service-token=<name>
+#                   generate YTLITE_SERVICE_TOKENS=<name>:<64-hex> in the target
+#                   .env ONLY if that key is absent or empty (never rotates,
+#                   never prints the value). Without this flag an existing token
+#                   is preserved and a missing one leaves /api/audio/* at 503.
+#   --service-ip-allowlist=<ip/cidr,...>
+#                   pin YTLITE_SERVICE_IP_ALLOWLIST in the target .env
+#                   ("--service-ip-allowlist=" clears it). Omitted: unchanged.
 #
 set -euo pipefail
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-}"; shift || true
 BUILD=1 ALLOW_DIRTY=0 RUN_TESTS=1
+SERVICE_TOKEN_NAME="" SERVICE_IP_ALLOWLIST="" SET_SERVICE_IP_ALLOWLIST=0
 for arg in "$@"; do
   case "${arg}" in
     --no-build)    BUILD=0 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
     --skip-tests)  RUN_TESTS=0 ;;
+    --service-token=*) SERVICE_TOKEN_NAME="${arg#*=}" ;;
+    --service-ip-allowlist=*) SERVICE_IP_ALLOWLIST="${arg#*=}"; SET_SERVICE_IP_ALLOWLIST=1 ;;
     *) echo "unknown flag: ${arg}" >&2; exit 2 ;;
   esac
 done
+if [[ -n "${SERVICE_TOKEN_NAME}" && ! "${SERVICE_TOKEN_NAME}" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+  echo "--service-token name must match [A-Za-z0-9_-]{1,32}" >&2; exit 2
+fi
+if [[ "${SET_SERVICE_IP_ALLOWLIST}" == 1 && ! "${SERVICE_IP_ALLOWLIST}" =~ ^[0-9A-Fa-f.:/,]*$ ]]; then
+  echo "--service-ip-allowlist must be comma-separated IPs/CIDRs" >&2; exit 2
+fi
+
+# Service audio API env (YTLITE_SERVICE_TOKENS / YTLITE_SERVICE_IP_ALLOWLIST),
+# run inside the target state dir (remote for production, local for staging).
+# The token value is generated and appended on the target only; it is never
+# echoed, logged or copied anywhere else.
+service_env_script() {
+  local s="cd '$1'"
+  if [[ "${SET_SERVICE_IP_ALLOWLIST}" == 1 ]]; then
+    s+=" && { grep -q '^YTLITE_SERVICE_IP_ALLOWLIST=' .env && sed -i 's|^YTLITE_SERVICE_IP_ALLOWLIST=.*|YTLITE_SERVICE_IP_ALLOWLIST=${SERVICE_IP_ALLOWLIST}|' .env || echo 'YTLITE_SERVICE_IP_ALLOWLIST=${SERVICE_IP_ALLOWLIST}' >> .env; }"
+    s+=" && echo 'pinned YTLITE_SERVICE_IP_ALLOWLIST=${SERVICE_IP_ALLOWLIST}'"
+  fi
+  s+=" && if grep -q '^YTLITE_SERVICE_TOKENS=.' .env; then"
+  s+="      echo \"preserved existing YTLITE_SERVICE_TOKENS (\$(grep '^YTLITE_SERVICE_TOKENS=' .env | cut -d= -f2- | tr ',' '\\n' | grep -c .) entries)\";"
+  if [[ -n "${SERVICE_TOKEN_NAME}" ]]; then
+    s+="    else k=\"\$(openssl rand -hex 32)\" && printf '%s' \"\$k\" | grep -Eqx '[0-9a-f]{64}'"
+    s+="      || { echo 'ERROR: openssl did not produce a 64-hex service token; .env unchanged' >&2; exit 1; };"
+    s+="      sed -i '/^YTLITE_SERVICE_TOKENS=/d' .env"
+    s+="      && printf 'YTLITE_SERVICE_TOKENS=%s:%s\\n' '${SERVICE_TOKEN_NAME}' \"\$k\" >> .env"
+    s+="      && echo 'generated YTLITE_SERVICE_TOKENS entry for ${SERVICE_TOKEN_NAME} (value not shown)';"
+  else
+    s+="    else echo 'YTLITE_SERVICE_TOKENS not set: /api/audio/* will answer 503 (use --service-token=<name>)';"
+  fi
+  s+="    fi && chmod 600 .env"
+  printf '%s' "${s}"
+}
 
 log()  { printf '\033[0;36m[deploy:%s]\033[0m %s\n' "${TARGET}" "$*"; }
 warn() { printf '\033[0;33m[deploy:%s]\033[0m %s\n' "${TARGET}" "$*"; }
@@ -141,6 +183,9 @@ if [[ "${TARGET}" == production ]]; then
          printf 'SESSION_SECRET_KEY=%s\n' \"\$k\" >> .env && echo 'generated SESSION_SECRET_KEY'; \
        fi \
     && chmod 600 .env"
+
+  # Service audio API token / IP allowlist (see flags at the top).
+  run "$(service_env_script "${STATE_DIR}")"
 
   # Initial data migration check (if remote user_db is empty). client_secret*.json
   # (incl. client_secret_cms.json) is excluded: the WSL copy is the Thesmart
@@ -276,6 +321,8 @@ else
     log "generated staging SESSION_SECRET_KEY in ${STATE_DIR}/.env"
   fi
   chmod 600 .env
+  # Service audio API token / IP allowlist (see flags at the top).
+  bash -c "$(service_env_script "${STATE_DIR}")"
   docker compose -f docker-compose.yml up -d --remove-orphans
   docker compose ps
 

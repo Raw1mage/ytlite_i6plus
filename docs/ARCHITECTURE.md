@@ -35,6 +35,11 @@ graph TD
   - **資料聚合 (Data Aggregation)**：實作混合訂閱邏輯。將 YouTube API 返回的私人訂閱清單，加上 Invidious 查詢到的「台灣熱門」與搜尋結果混合。
   - **授權 (Authentication)**：透過 `client_secret.json` 完成 Google OAuth2 流程。Session 採無狀態 cookie，金鑰狀態寫死於本地路徑 `/app/data/sessions/`，避免外部資料庫依賴。
   - **過濾機制 (Blocklist)**：根據 `/app/data/users/{uid}_blocked.json`，在伺服器端直接拿掉不想顯示的頻道影片。
+  - **服務音訊 API（`audio_api.py`，BR_20261203_baoserver-audio-api）**：供 LAN 內的 baoserver（192.168.100.112）使用，與 session／OAuth／gauth 完全無關。
+    - `GET /api/audio/search?q=&limit=1..20`：經 Invidious `/api/v1/search` 回 `{"results":[{videoId,title,author,authorId,lengthSeconds,liveNow,thumbnail}]}`；空 `q` 422、上游失敗 502、逾時 504。
+    - `GET|HEAD /api/audio/{videoId}`：只取 itag 140（audio/mp4, mp4a.40.2），由 ytlite 串流轉送（不轉址到 googlevideo），正確處理 Range（206 + `Content-Range`、200 全檔、HEAD 無 body、416 `bytes */total`）。直播／預告／HLS 回 422，無 itag 140 或影片不存在回 404。上游網址與大小在記憶體快取約 10 分鐘，同一 id 的並行解析合併為一次；上游 403/410 會失效快取並重新解析一次。
+    - 驗證：`Authorization: Bearer <token>`，token 來自 `YTLITE_SERVICE_TOKENS`（`token` 或 `name:token`，逗號分隔，`hmac.compare_digest` 比對）；未設定時所有 `/api/audio/*` 回 503。`YTLITE_SERVICE_IP_ALLOWLIST`（IP／CIDR）比對的是真實 socket 來源位址：最外層 `PeerCaptureMiddleware` 在 `ProxyHeadersMiddleware(trusted_hosts="*")` 依 `X-Forwarded-For` 改寫之前記下 `scope["client"]`。檢查順序 503 → 403 → 401。
+    - token 由 `scripts/deploy.sh --service-token=<name>` 在目標 `.env` 缺少時產生（不輪替、不印出），`--service-ip-allowlist=` 設定允許清單。
 
 ### 2.2. 非同步快取與下載佇列 (`queue_manager.py` / `downloader.py`)
 為此專案新增的另一項重要核心。
