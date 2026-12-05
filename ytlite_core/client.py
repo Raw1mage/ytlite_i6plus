@@ -8,7 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
 
@@ -21,9 +21,11 @@ from .exceptions import (
 )
 from .models import (
     AudioStreamInfo,
+    CatalogSearchResult,
     ChannelDetails,
     ChannelPlaylistSummary,
     PlaylistDetails,
+    PlaylistSearchResult,
     SearchResult,
     Track,
     VideoMetadata,
@@ -428,6 +430,242 @@ class YtliteCoreClient:
             source="yt-dlp",
         )
 
+    async def search_playlists(
+        self,
+        query: str,
+        page: int = 1,
+        limit: int = 10,
+    ) -> PlaylistSearchResult:
+        q = (query or "").strip()
+        if not q:
+            raise InvalidIdentifierError("query must not be empty")
+        if page < 1:
+            raise InvalidIdentifierError("page must be >= 1")
+        if limit < 1:
+            raise InvalidIdentifierError("limit must be >= 1")
+
+        if self.invidious_url:
+            try:
+                return await self._search_playlists_invidious(q, page=page, limit=limit)
+            except UpstreamError:
+                if not self._should_fallback():
+                    raise
+        elif not self._should_fallback():
+            raise UpstreamError("Invidious URL is not configured and yt-dlp fallback is disabled")
+
+        return await self._search_playlists_ytdlp(q, page=page, limit=limit)
+
+    def _playlist_from_invidious(self, item: dict[str, Any]) -> ChannelPlaylistSummary | None:
+        pid = str(item.get("playlistId") or "").strip()
+        if not is_valid_playlist_id(pid):
+            return None
+        thumb = normalize_external_url(item.get("playlistThumbnail"))
+        if not thumb:
+            vids = item.get("videos") or []
+            if isinstance(vids, list) and vids and isinstance(vids[0], dict):
+                first = vids[0]
+                first_vid = str(first.get("videoId") or "").strip()
+                if is_valid_video_id(first_vid):
+                    thumb = select_thumbnail(first_vid, first.get("videoThumbnails"))
+        return ChannelPlaylistSummary(
+            playlist_id=pid,
+            title=str(item.get("title") or ""),
+            thumbnail=thumb,
+            video_count=max(0, _safe_int(item.get("videoCount"))),
+            author=str(item.get("author") or ""),
+            author_id=str(item.get("authorId") or ""),
+        )
+
+    async def _search_playlists_invidious(
+        self,
+        q: str,
+        *,
+        page: int,
+        limit: int,
+    ) -> PlaylistSearchResult:
+        params: dict[str, Any] = {"q": q, "type": "playlist"}
+        if page > 1:
+            params["page"] = str(page)
+
+        resp = await self._invidious_get("/api/v1/search", params=params, op_name="playlist search")
+        if not resp.is_success:
+            raise UpstreamError(f"upstream playlist search returned HTTP {resp.status_code}")
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, list):
+            raise UpstreamError("upstream playlist search returned a non-list body")
+
+        all_playlists: list[ChannelPlaylistSummary] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type is not None and item_type != "playlist":
+                continue
+            summary = self._playlist_from_invidious(item)
+            if summary is not None:
+                all_playlists.append(summary)
+
+        playlists = all_playlists[:limit]
+        has_more = len(all_playlists) > limit or (
+            len(all_playlists) == limit and len(all_playlists) > 0
+        )
+        return PlaylistSearchResult(
+            query=q,
+            page=page,
+            limit=limit,
+            has_more=has_more,
+            playlists=playlists,
+            source="invidious",
+        )
+
+    def _playlist_from_ytdlp(self, entry: dict[str, Any]) -> ChannelPlaylistSummary | None:
+        raw_url = str(entry.get("url") or "").strip()
+        parsed_url = parse_youtube_url(raw_url) if raw_url else None
+        raw_id = str(entry.get("playlist_id") or entry.get("id") or "").strip()
+        pid = (parsed_url.playlist_id if parsed_url and parsed_url.playlist_id else None) or (
+            raw_id if is_valid_playlist_id(raw_id) else ""
+        )
+        if not pid:
+            return None
+
+        thumb = normalize_external_url(entry.get("thumbnail"))
+        if not thumb:
+            for t in entry.get("thumbnails") or []:
+                if isinstance(t, dict):
+                    cand = normalize_external_url(t.get("url"))
+                    if cand:
+                        thumb = cand
+                        break
+
+        return ChannelPlaylistSummary(
+            playlist_id=pid,
+            title=str(entry.get("title") or ""),
+            thumbnail=thumb,
+            video_count=max(
+                0,
+                _safe_int(
+                    entry.get("playlist_count")
+                    or entry.get("video_count")
+                    or entry.get("entry_count")
+                ),
+            ),
+            author=str(entry.get("uploader") or entry.get("channel") or entry.get("author") or ""),
+            author_id=str(entry.get("channel_id") or entry.get("uploader_id") or ""),
+        )
+
+    async def _search_playlists_ytdlp(
+        self,
+        q: str,
+        *,
+        page: int,
+        limit: int,
+    ) -> PlaylistSearchResult:
+        offset = (page - 1) * limit
+        fetch_n = offset + limit + 1
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,
+            "skip_download": True,
+            "playlistend": fetch_n,
+        }
+        target = f"https://www.youtube.com/results?search_query={quote_plus(q)}&sp=EgIQAw%3D%3D"
+        info = await self._run_ytdlp(target, opts)
+        entries = info.get("entries") or []
+        all_playlists: list[ChannelPlaylistSummary] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            summary = self._playlist_from_ytdlp(entry)
+            if summary is not None:
+                all_playlists.append(summary)
+
+        page_playlists = all_playlists[offset : offset + limit]
+        has_more = len(all_playlists) > offset + limit
+        return PlaylistSearchResult(
+            query=q,
+            page=page,
+            limit=limit,
+            has_more=has_more,
+            playlists=page_playlists,
+            source="yt-dlp",
+        )
+
+    async def search_catalog(
+        self,
+        query: str,
+        page: int = 1,
+        limit: int = 20,
+        *,
+        sort_by: str | None = None,
+        playlist_limit: int = 6,
+    ) -> CatalogSearchResult:
+        q = (query or "").strip()
+        if not q:
+            raise InvalidIdentifierError("query must not be empty")
+        if page < 1:
+            raise InvalidIdentifierError("page must be >= 1")
+        if limit < 1:
+            raise InvalidIdentifierError("limit must be >= 1")
+        if playlist_limit < 0:
+            raise InvalidIdentifierError("playlist_limit must be >= 0")
+
+        if playlist_limit == 0:
+            vid_res = await self.search_videos(q, page=page, limit=limit, sort_by=sort_by)
+            return CatalogSearchResult(
+                query=q,
+                page=page,
+                limit=limit,
+                has_more=vid_res.has_more,
+                tracks=vid_res.tracks,
+                playlists=[],
+                source=vid_res.source,
+            )
+
+        vid_res, pl_res = await asyncio.gather(
+            self.search_videos(q, page=page, limit=limit, sort_by=sort_by),
+            self.search_playlists(q, page=page, limit=playlist_limit),
+            return_exceptions=True,
+        )
+
+        if isinstance(vid_res, BaseException):
+            if not isinstance(pl_res, BaseException) and pl_res.playlists:
+                return CatalogSearchResult(
+                    query=q,
+                    page=page,
+                    limit=limit,
+                    has_more=pl_res.has_more,
+                    tracks=[],
+                    playlists=pl_res.playlists,
+                    source=pl_res.source,
+                )
+            raise vid_res
+
+        if isinstance(pl_res, BaseException):
+            return CatalogSearchResult(
+                query=q,
+                page=page,
+                limit=limit,
+                has_more=vid_res.has_more,
+                tracks=vid_res.tracks,
+                playlists=[],
+                source=vid_res.source,
+            )
+
+        source = vid_res.source if vid_res.source == pl_res.source else "mixed"
+        return CatalogSearchResult(
+            query=q,
+            page=page,
+            limit=limit,
+            has_more=vid_res.has_more or pl_res.has_more,
+            tracks=vid_res.tracks,
+            playlists=pl_res.playlists,
+            source=source,
+        )
+
     # --- 2. Single Video Metadata -------------------------------------------
 
     async def get_video_metadata(self, video_id: str) -> VideoMetadata:
@@ -829,21 +1067,44 @@ class YtliteCoreClient:
 
     # --- 4. Playlist Expansion -----------------------------------------------
 
-    async def get_playlist_details(self, playlist_id: str) -> PlaylistDetails:
+    async def get_playlist_details(
+        self,
+        playlist_id: str,
+        *,
+        page: int = 1,
+        max_tracks: int | None = None,
+    ) -> PlaylistDetails:
+        if page < 1:
+            raise InvalidIdentifierError("page must be >= 1")
+        if max_tracks is not None and max_tracks < 1:
+            raise InvalidIdentifierError("max_tracks must be >= 1")
         pid = self._normalize_playlist_input(playlist_id)
         if self.invidious_url:
             try:
-                return await self._get_playlist_details_invidious(pid)
+                return await self._get_playlist_details_invidious(
+                    pid, page=page, max_tracks=max_tracks
+                )
             except UpstreamError:
                 if not self._should_fallback():
                     raise
         elif not self._should_fallback():
             raise UpstreamError("Invidious URL is not configured and yt-dlp fallback is disabled")
 
-        return await self._get_playlist_details_ytdlp(pid)
+        return await self._get_playlist_details_ytdlp(pid, page=page, max_tracks=max_tracks)
 
-    async def _get_playlist_details_invidious(self, pid: str) -> PlaylistDetails:
-        resp = await self._invidious_get(f"/api/v1/playlists/{pid}", op_name="playlist details")
+    async def _get_playlist_details_invidious(
+        self,
+        pid: str,
+        *,
+        page: int = 1,
+        max_tracks: int | None = None,
+    ) -> PlaylistDetails:
+        params = {"page": str(page)} if page > 1 else None
+        resp = await self._invidious_get(
+            f"/api/v1/playlists/{pid}",
+            params=params,
+            op_name="playlist details",
+        )
         try:
             data = resp.json()
         except ValueError:
@@ -874,6 +1135,9 @@ class YtliteCoreClient:
             if track is not None:
                 tracks.append(track)
 
+        if max_tracks is not None:
+            tracks = tracks[:max_tracks]
+
         thumb = normalize_external_url(data.get("playlistThumbnail"))
         if not thumb and tracks:
             thumb = tracks[0].thumbnail
@@ -892,13 +1156,26 @@ class YtliteCoreClient:
             source="invidious",
         )
 
-    async def _get_playlist_details_ytdlp(self, pid: str) -> PlaylistDetails:
-        opts = {
+    async def _get_playlist_details_ytdlp(
+        self,
+        pid: str,
+        *,
+        page: int = 1,
+        max_tracks: int | None = None,
+    ) -> PlaylistDetails:
+        opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "extract_flat": True,
             "skip_download": True,
         }
+        offset = 0
+        if max_tracks is not None:
+            offset = (page - 1) * max_tracks
+            opts["playlistend"] = offset + max_tracks
+        elif pid.startswith("RD"):
+            opts["playlistend"] = 50
+
         info = await self._run_ytdlp(f"https://www.youtube.com/playlist?list={pid}", opts)
         pl_author = str(info.get("channel") or info.get("uploader") or "")
         pl_author_id = str(info.get("channel_id") or info.get("uploader_id") or "")
@@ -914,6 +1191,9 @@ class YtliteCoreClient:
             )
             if track is not None:
                 tracks.append(track)
+
+        if max_tracks is not None:
+            tracks = tracks[offset : offset + max_tracks]
 
         thumb = normalize_external_url(info.get("thumbnail"))
         if not thumb:

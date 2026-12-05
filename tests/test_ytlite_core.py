@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 import ytlite_core
 from ytlite_core import (
     AudioStreamInfo,
+    CatalogSearchResult,
     ChannelDetails,
     ChannelPlaylistSummary,
     InvalidIdentifierError,
@@ -28,6 +29,7 @@ from ytlite_core import (
     MediaNotFoundError,
     ParsedYouTubeUrl,
     PlaylistDetails,
+    PlaylistSearchResult,
     SearchResult,
     Track,
     UpstreamError,
@@ -70,9 +72,11 @@ class TestZeroSideEffectImport(unittest.TestCase):
         # Deliberately omit SESSION_SECRET_KEY, INVIDIOUS_API_URL, etc.
         code = (
             "import json, sys, ytlite_core\n"
+            "from ytlite_core import PlaylistSearchResult, CatalogSearchResult\n"
             "forbidden = [m for m in ('fastapi', 'jinja2', 'google', 'sqlalchemy', 'itsdangerous', 'yt_dlp') "
             "if m in sys.modules]\n"
-            "print(json.dumps({'version': ytlite_core.__version__, 'forbidden': forbidden}))\n"
+            "print(json.dumps({'version': ytlite_core.__version__, 'forbidden': forbidden, "
+            "'exports': [PlaylistSearchResult.__name__, CatalogSearchResult.__name__]}))\n"
         )
         proc = subprocess.run(
             [sys.executable, "-c", code],
@@ -85,6 +89,7 @@ class TestZeroSideEffectImport(unittest.TestCase):
         payload = json.loads(proc.stdout.strip())
         self.assertEqual(payload["version"], "0.1.0")
         self.assertEqual(payload["forbidden"], [])
+        self.assertEqual(payload["exports"], ["PlaylistSearchResult", "CatalogSearchResult"])
         self.assertEqual(set(os.listdir(cwd)), before_entries)
 
 
@@ -220,6 +225,49 @@ class TestYtliteCoreClient(unittest.IsolatedAsyncioTestCase):
                                 }
                             ],
                         )
+                    if q_type == "playlist":
+                        if state.get("playlist_search_fail"):
+                            return httpx.Response(500, json={"error": "playlist search down"})
+                        page = req.url.params.get("page", "1")
+                        if page == "2":
+                            return httpx.Response(
+                                200,
+                                json=[
+                                    {
+                                        "type": "playlist",
+                                        "playlistId": "PLpage2only00000001",
+                                        "title": "Page 2 Playlist",
+                                        "author": "Curator P2",
+                                        "authorId": CHAN_ID,
+                                        "videoCount": 18,
+                                        "videos": [{"videoId": VID_C, "videoThumbnails": []}],
+                                    }
+                                ],
+                            )
+                        return httpx.Response(
+                            200,
+                            json=[
+                                {
+                                    "type": "playlist",
+                                    "playlistId": PL_ID,
+                                    "title": "Kids Sleep Mix",
+                                    "author": "Curator 1",
+                                    "authorId": CHAN_ID,
+                                    "videoCount": 25,
+                                    "playlistThumbnail": "https://i.test/pl1.jpg",
+                                },
+                                {"type": "video", "videoId": VID_A, "title": "Ignored Video"},
+                                {
+                                    "type": "playlist",
+                                    "playlistId": "PLsecond0000000002",
+                                    "title": "Lullaby Hits",
+                                    "author": "Curator 2",
+                                    "authorId": CHAN_ID,
+                                    "videoCount": 14,
+                                    "videos": [{"videoId": VID_B, "videoThumbnails": []}],
+                                },
+                            ],
+                        )
                     page = req.url.params.get("page", "1")
                     if page == "2":
                         return httpx.Response(
@@ -315,6 +363,29 @@ class TestYtliteCoreClient(unittest.IsolatedAsyncioTestCase):
                     )
 
                 if path == f"/api/v1/playlists/{PL_ID}":
+                    page = req.url.params.get("page", "1")
+                    if page == "2":
+                        return httpx.Response(
+                            200,
+                            json={
+                                "playlistId": PL_ID,
+                                "title": "Kids Songs",
+                                "author": "Test Creator",
+                                "authorId": CHAN_ID,
+                                "videoCount": 3,
+                                "videos": [
+                                    {
+                                        "videoId": VID_C,
+                                        "title": "Song 3 (Page 2)",
+                                        "author": "Singer 3",
+                                        "authorId": CHAN_ID,
+                                        "lengthSeconds": 180,
+                                        "index": 2,
+                                        "videoThumbnails": [],
+                                    }
+                                ],
+                            },
+                        )
                     return httpx.Response(
                         200,
                         json={
@@ -493,16 +564,53 @@ class TestYtliteCoreClient(unittest.IsolatedAsyncioTestCase):
                         }
                     ],
                 }
+            if "sp=EgIQAw%3D%3D" in target:
+                return {
+                    "entries": [
+                        {
+                            "id": PL_ID,
+                            "title": "YT Fallback Playlist 1",
+                            "uploader": "FB Curator 1",
+                            "channel_id": CHAN_ID,
+                            "playlist_count": 15,
+                            "thumbnail": "https://i.test/fb_pl1.jpg",
+                        },
+                        {
+                            "id": "PLfb00000000000002",
+                            "title": "YT Fallback Playlist 2",
+                            "channel": "FB Curator 2",
+                            "uploader_id": CHAN_ID,
+                            "video_count": 22,
+                            "thumbnails": [{"url": "https://i.test/fb_pl2.jpg"}],
+                        },
+                        {
+                            "url": "https://www.youtube.com/playlist?list=PLfb00000000000003",
+                            "title": "YT Fallback Playlist 3",
+                            "author": "FB Curator 3",
+                            "entry_count": 9,
+                        },
+                    ]
+                }
             if "playlist?list=" in target:
+                if "list=RD" in target:
+                    return {
+                        "id": "RDmix00000001",
+                        "title": "Endless Mix",
+                        "entries": [
+                            {"id": VID_A, "title": "Mix 1", "duration": 120},
+                            {"id": VID_B, "title": "Mix 2", "duration": 130},
+                        ],
+                    }
                 return {
                     "id": PL_ID,
                     "title": "Fallback Playlist",
                     "channel": "FB Owner",
                     "channel_id": CHAN_ID,
-                    "playlist_count": 2,
+                    "playlist_count": 3,
                     "entries": [
                         {"id": VID_A, "title": "FB Track 1", "duration": 111},
                         {"id": VID_B, "title": "FB Track 2", "duration": 222},
+                        {"id": VID_C, "title": "FB Track 3", "duration": 333},
                     ],
                 }
             if VID_LIVE in target:
@@ -696,7 +804,7 @@ class TestYtliteCoreClient(unittest.IsolatedAsyncioTestCase):
 
             pl_fb = await client.get_playlist_details(PL_ID)
             self.assertEqual(pl_fb.source, "yt-dlp")
-            self.assertEqual([t.length_seconds for t in pl_fb.tracks], [111, 222])
+            self.assertEqual([t.length_seconds for t in pl_fb.tracks], [111, 222, 333])
 
     async def test_resolve_audio_stream_cache_coalescing_probe_errors_and_fallback(self) -> None:
         state: dict[str, Any] = {"requests": [], "video_calls": 0, "video_delay_s": 0.03}
@@ -770,6 +878,161 @@ class TestYtliteCoreClient(unittest.IsolatedAsyncioTestCase):
                 await client.resolve_audio_stream(VID_GONE)
             with self.assertRaises(MediaNotFoundError):
                 await client.resolve_audio_stream(VID_NO140)
+
+    async def test_search_playlists_invidious_and_ytdlp_fallback(self) -> None:
+        state: dict[str, Any] = {"requests": []}
+        ytdlp_calls: list[tuple[str, dict[str, Any]]] = []
+        cfg = YtliteCoreConfig(
+            invidious_url="http://invidious.test",
+            transport=self._make_invidious_transport(state),
+            ytdlp_extractor=self._make_fake_ytdlp(ytdlp_calls),
+        )
+        async with YtliteCoreClient(cfg) as client:
+            with self.assertRaises(InvalidIdentifierError):
+                await client.search_playlists("   ")
+            with self.assertRaises(InvalidIdentifierError):
+                await client.search_playlists("lullaby", page=0)
+            with self.assertRaises(InvalidIdentifierError):
+                await client.search_playlists("lullaby", limit=0)
+
+            p1 = await client.search_playlists("lullaby", page=1, limit=1)
+            self.assertIsInstance(p1, PlaylistSearchResult)
+            self.assertEqual(p1.source, "invidious")
+            self.assertTrue(p1.has_more)
+            self.assertEqual(len(p1.playlists), 1)
+            self.assertEqual(p1.playlists[0].playlist_id, PL_ID)
+            self.assertEqual(p1.playlists[0].video_count, 25)
+            self.assertEqual(p1.playlists[0].thumbnail, "https://i.test/pl1.jpg")
+            self.assertEqual(state["requests"][-1][2]["type"], "playlist")
+            self.assertNotIn("page", state["requests"][-1][2])
+
+            p1_all = await client.search_playlists("lullaby", page=1, limit=10)
+            self.assertEqual(len(p1_all.playlists), 2)
+            self.assertEqual(
+                p1_all.playlists[1].thumbnail,
+                f"https://i.ytimg.com/vi/{VID_B}/hqdefault.jpg",
+            )
+
+            p2 = await client.search_playlists("lullaby", page=2, limit=5)
+            self.assertEqual(state["requests"][-1][2]["page"], "2")
+            self.assertFalse(p2.has_more)
+            self.assertEqual(p2.playlists[0].playlist_id, "PLpage2only00000001")
+            self.assertEqual(p2.to_dict()["playlists"][0]["playlist_id"], "PLpage2only00000001")
+
+            # Invidious outage -> yt-dlp fallback with sp=EgIQAw%3D%3D
+            state["fail_mode"] = "connect"
+            fb1 = await client.search_playlists("kids songs", page=1, limit=2)
+            self.assertEqual(fb1.source, "yt-dlp")
+            self.assertTrue(fb1.has_more)
+            self.assertEqual(
+                [p.playlist_id for p in fb1.playlists],
+                [PL_ID, "PLfb00000000000002"],
+            )
+            self.assertIn("search_query=kids+songs&sp=EgIQAw%3D%3D", ytdlp_calls[-1][0])
+            self.assertEqual(ytdlp_calls[-1][1]["playlistend"], 3)
+
+            fb2 = await client.search_playlists("kids songs", page=2, limit=2)
+            self.assertFalse(fb2.has_more)
+            self.assertEqual([p.playlist_id for p in fb2.playlists], ["PLfb00000000000003"])
+            self.assertEqual(ytdlp_calls[-1][1]["playlistend"], 5)
+
+    async def test_search_catalog_and_graceful_degradation(self) -> None:
+        state: dict[str, Any] = {"requests": []}
+        ytdlp_calls: list[tuple[str, dict[str, Any]]] = []
+        cfg = YtliteCoreConfig(
+            invidious_url="http://invidious.test",
+            transport=self._make_invidious_transport(state),
+            ytdlp_extractor=self._make_fake_ytdlp(ytdlp_calls),
+        )
+        async with YtliteCoreClient(cfg) as client:
+            with self.assertRaises(InvalidIdentifierError):
+                await client.search_catalog(" ", playlist_limit=2)
+            with self.assertRaises(InvalidIdentifierError):
+                await client.search_catalog("lullaby", playlist_limit=-1)
+
+            cat = await client.search_catalog("lullaby", page=1, limit=5, playlist_limit=2)
+            self.assertIsInstance(cat, CatalogSearchResult)
+            self.assertEqual(cat.source, "invidious")
+            self.assertEqual([t.video_id for t in cat.tracks], [VID_A, VID_B])
+            self.assertEqual([p.playlist_id for p in cat.playlists], [PL_ID, "PLsecond0000000002"])
+            self.assertEqual(len(cat.to_dict()["tracks"]), 2)
+            self.assertEqual(len(cat.to_dict()["playlists"]), 2)
+
+            # playlist_limit=0 skips playlist search entirely
+            cat_no_pl = await client.search_catalog("lullaby", page=1, limit=5, playlist_limit=0)
+            self.assertEqual(cat_no_pl.playlists, [])
+            self.assertEqual(len(cat_no_pl.tracks), 2)
+
+            # Playlist search fails while fallback disabled -> degrades to playlists=[]
+            client_no_fb = YtliteCoreClient(
+                YtliteCoreConfig(
+                    invidious_url="http://invidious.test",
+                    transport=self._make_invidious_transport(state),
+                    enable_ytdlp_fallback=False,
+                )
+            )
+            state["playlist_search_fail"] = True
+            degraded = await client_no_fb.search_catalog("lullaby", limit=5, playlist_limit=3)
+            self.assertEqual(len(degraded.tracks), 2)
+            self.assertEqual(degraded.playlists, [])
+            self.assertEqual(degraded.source, "invidious")
+
+            # Both fail -> raises UpstreamError
+            state["fail_mode"] = "500"
+            with self.assertRaises(UpstreamError):
+                await client_no_fb.search_catalog("lullaby")
+            await client_no_fb.aclose()
+
+            # With yt-dlp fallback enabled, both fall back cleanly
+            fb_cat = await client.search_catalog("lullaby", page=1, limit=2, playlist_limit=2)
+            self.assertEqual(fb_cat.source, "yt-dlp")
+            self.assertEqual([t.video_id for t in fb_cat.tracks], [VID_A, VID_B])
+            self.assertEqual([p.playlist_id for p in fb_cat.playlists], [PL_ID, "PLfb00000000000002"])
+
+    async def test_get_playlist_details_pagination_and_rd_mix_bounds(self) -> None:
+        state: dict[str, Any] = {"requests": []}
+        ytdlp_calls: list[tuple[str, dict[str, Any]]] = []
+        cfg = YtliteCoreConfig(
+            invidious_url="http://invidious.test",
+            transport=self._make_invidious_transport(state),
+            ytdlp_extractor=self._make_fake_ytdlp(ytdlp_calls),
+        )
+        async with YtliteCoreClient(cfg) as client:
+            with self.assertRaises(InvalidIdentifierError):
+                await client.get_playlist_details(PL_ID, page=0)
+            with self.assertRaises(InvalidIdentifierError):
+                await client.get_playlist_details(PL_ID, max_tracks=0)
+
+            # Invidious page=1 (no ?page param) + max_tracks=1
+            p1 = await client.get_playlist_details(PL_ID, page=1, max_tracks=1)
+            self.assertEqual([t.video_id for t in p1.tracks], [VID_A])
+            self.assertNotIn("page", state["requests"][-1][2])
+
+            # Invidious page=2
+            p2 = await client.get_playlist_details(PL_ID, page=2)
+            self.assertEqual(state["requests"][-1][2]["page"], "2")
+            self.assertEqual([t.video_id for t in p2.tracks], [VID_C])
+            self.assertEqual(p2.tracks[0].length_seconds, 180)
+
+            # yt-dlp fallback: max_tracks & page slicing + playlistend bound
+            state["fail_mode"] = "connect"
+            fb_p1 = await client.get_playlist_details(PL_ID, page=1, max_tracks=2)
+            self.assertEqual([t.video_id for t in fb_p1.tracks], [VID_A, VID_B])
+            self.assertEqual(ytdlp_calls[-1][1]["playlistend"], 2)
+
+            fb_p2 = await client.get_playlist_details(PL_ID, page=2, max_tracks=2)
+            self.assertEqual([t.video_id for t in fb_p2.tracks], [VID_C])
+            self.assertEqual(ytdlp_calls[-1][1]["playlistend"], 4)
+
+            # Normal PL... with max_tracks=None remains uncapped (no playlistend)
+            fb_all = await client.get_playlist_details(PL_ID)
+            self.assertEqual([t.video_id for t in fb_all.tracks], [VID_A, VID_B, VID_C])
+            self.assertNotIn("playlistend", ytdlp_calls[-1][1])
+
+            # RD... Mix with max_tracks=None applies safety bound playlistend=50
+            rd_mix = await client.get_playlist_details("RDmix00000001")
+            self.assertEqual(ytdlp_calls[-1][1]["playlistend"], 50)
+            self.assertEqual([t.video_id for t in rd_mix.tracks], [VID_A, VID_B])
 
 
 if __name__ == "__main__":

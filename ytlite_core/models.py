@@ -145,6 +145,52 @@ class ChannelPlaylistSummary:
 
 
 @dataclass(slots=True)
+class PlaylistSearchResult:
+    """Paginated YouTube public playlist search response."""
+
+    query: str
+    page: int
+    limit: int
+    has_more: bool
+    playlists: list[ChannelPlaylistSummary] = field(default_factory=list)
+    source: str = "invidious"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "query": self.query,
+            "page": self.page,
+            "limit": self.limit,
+            "has_more": self.has_more,
+            "playlists": [p.to_dict() for p in self.playlists],
+            "source": self.source,
+        }
+
+
+@dataclass(slots=True)
+class CatalogSearchResult:
+    """Combined video + public playlist search response."""
+
+    query: str
+    page: int
+    limit: int
+    has_more: bool
+    tracks: list[Track] = field(default_factory=list)
+    playlists: list[ChannelPlaylistSummary] = field(default_factory=list)
+    source: str = "invidious"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "query": self.query,
+            "page": self.page,
+            "limit": self.limit,
+            "has_more": self.has_more,
+            "tracks": [t.to_dict() for t in self.tracks],
+            "playlists": [p.to_dict() for p in self.playlists],
+            "source": self.source,
+        }
+
+
+@dataclass(slots=True)
 class PlaylistDetails:
     """Expanded YouTube playlist with normalized tracks."""
 
@@ -199,6 +245,8 @@ __all__ = [
     "VideoMetadata",
     "ChannelDetails",
     "ChannelPlaylistSummary",
+    "PlaylistSearchResult",
+    "CatalogSearchResult",
     "PlaylistDetails",
     "AudioStreamInfo",
 ]

@@ -18,10 +18,12 @@ from .exceptions import (
 )
 from .models import (
     AudioStreamInfo,
+    CatalogSearchResult,
     ChannelDetails,
     ChannelPlaylistSummary,
     ParsedYouTubeUrl,
     PlaylistDetails,
+    PlaylistSearchResult,
     SearchResult,
     Track,
     VideoMetadata,
@@ -68,6 +70,8 @@ __all__ = [
     "VideoMetadata",
     "ChannelDetails",
     "ChannelPlaylistSummary",
+    "PlaylistSearchResult",
+    "CatalogSearchResult",
     "PlaylistDetails",
     "AudioStreamInfo",
     # Parsing & normalization
