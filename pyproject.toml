@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ytlite-core"
+version = "0.1.0"
+description = "Headless YouTube search, channel/playlist browsing, URL parsing, and M4A audio resolution core for ytlite and downstream consumers."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.25",
+    "yt-dlp>=2026.11.23",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ytlite_core*"]

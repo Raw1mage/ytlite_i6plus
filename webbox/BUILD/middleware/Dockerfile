@@ -14,11 +14,16 @@ RUN curl -fsSL -o /tmp/deno.zip https://github.com/denoland/deno/releases/latest
     && deno --version
 
 # Install Python dependencies
-COPY requirements.txt .
+COPY webbox/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy source code
-COPY ./src/middleware .
+# Install headless ytlite_core package into site-packages
+COPY pyproject.toml README.md /opt/ytlite_core/
+COPY ytlite_core /opt/ytlite_core/ytlite_core
+RUN pip install --no-cache-dir --no-deps /opt/ytlite_core
+
+# Copy middleware source code
+COPY webbox/src/middleware .
 
 # Expose port
 EXPOSE 8080

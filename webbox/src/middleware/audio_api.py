@@ -12,18 +12,51 @@ import hmac
 import ipaddress
 import os
 import re
+import sys
 import time
-from urllib.parse import parse_qs, urlparse
 
 import anyio
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+
+try:
+    from ytlite_core import (
+        AUDIO_ITAG,
+        AUDIO_MIME,
+        DEFAULT_REFERER,
+        DEFAULT_USER_AGENT,
+        VIDEO_ID_PATTERN,
+        InvalidIdentifierError,
+        LiveStreamUnsupportedError,
+        MediaNotFoundError,
+        UpstreamError,
+        UpstreamTimeoutError,
+        YtliteCoreClient,
+        YtliteCoreConfig,
+        YtliteCoreError,
+    )
+except ImportError:
+    _repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    if os.path.isdir(os.path.join(_repo_root, "ytlite_core")) and _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+    from ytlite_core import (
+        AUDIO_ITAG,
+        AUDIO_MIME,
+        DEFAULT_REFERER,
+        DEFAULT_USER_AGENT,
+        VIDEO_ID_PATTERN,
+        InvalidIdentifierError,
+        LiveStreamUnsupportedError,
+        MediaNotFoundError,
+        UpstreamError,
+        UpstreamTimeoutError,
+        YtliteCoreClient,
+        YtliteCoreConfig,
+        YtliteCoreError,
+    )
 
 INVIDIOUS_API_URL = os.getenv("INVIDIOUS_API_URL", "http://invidious:3000").rstrip("/")
-AUDIO_ITAG = "140"
-AUDIO_MIME = "audio/mp4"
-VIDEO_ID_PATTERN = r"^[A-Za-z0-9_-]{11}$"
 CACHE_TTL = 600            # seconds; also capped by the URL's own expire= minus a margin
 URL_EXPIRY_MARGIN = 300
 UPSTREAM_CHUNK = 8 * 1024 * 1024   # googlevideo throttles very large single ranges
@@ -32,21 +65,63 @@ RESOLVE_TIMEOUT = httpx.Timeout(20.0, connect=5.0)
 SEARCH_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 STREAM_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 UPSTREAM_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-    "Referer": "https://www.youtube.com/",
+    "User-Agent": DEFAULT_USER_AGENT,
+    "Referer": DEFAULT_REFERER,
 }
 PEER_SCOPE_KEY = "ytlite.peer_ip"
-# Invidious reports an unknown/removed video as HTTP 500 + {"error": "..."}.
-_UNAVAILABLE_RE = re.compile(
-    r"unavailable|not available|private|removed|deleted|terminated|does not exist", re.I)
 
 # Test hook: an httpx transport that replaces the network.
 _transport = None
+_core_client: YtliteCoreClient | None = None
 
 
 def _client(timeout):
     return httpx.AsyncClient(timeout=timeout, follow_redirects=True,
                              headers=UPSTREAM_HEADERS, transport=_transport)
+
+
+def _get_core_client() -> YtliteCoreClient:
+    """Return a shared YtliteCoreClient synced to module-level INVIDIOUS_API_URL/_transport."""
+    global _core_client
+    base = (INVIDIOUS_API_URL or "").strip().rstrip("/") or None
+    if _core_client is None:
+        _core_client = YtliteCoreClient(
+            YtliteCoreConfig(
+                invidious_url=base,
+                transport=_transport,
+                enable_ytdlp_fallback=False,
+                timeout_s=15.0,
+                connect_timeout_s=5.0,
+                resolve_timeout_s=20.0,
+                cache_ttl_s=CACHE_TTL,
+                url_expiry_margin_s=URL_EXPIRY_MARGIN,
+                user_agent=UPSTREAM_HEADERS["User-Agent"],
+                referer=UPSTREAM_HEADERS["Referer"],
+            )
+        )
+    else:
+        _core_client.config.invidious_url = base
+        _core_client.config.transport = _transport
+    return _core_client
+
+
+async def aclose() -> None:
+    """Close the shared core HTTP client on application shutdown."""
+    global _core_client
+    if _core_client is not None:
+        await _core_client.aclose()
+
+
+def _to_http_error(exc: YtliteCoreError) -> HTTPException:
+    if isinstance(exc, (InvalidIdentifierError, LiveStreamUnsupportedError)):
+        return HTTPException(422, str(exc))
+    if isinstance(exc, MediaNotFoundError):
+        return HTTPException(404, str(exc))
+    if isinstance(exc, UpstreamTimeoutError):
+        return HTTPException(504, str(exc))
+    if isinstance(exc, UpstreamError):
+        return HTTPException(502, str(exc))
+    return HTTPException(502, str(exc))
 
 
 def _log(msg):
@@ -143,53 +218,27 @@ router = APIRouter(dependencies=[Depends(require_service_auth)])
 
 # --- B. search ---------------------------------------------------------------
 
-def _thumb(vid, thumbs):
-    for t in thumbs or []:
-        url = (t or {}).get("url") or ""
-        if url.startswith("http") and (t.get("quality") in ("high", "medium", "default")):
-            return url
-    return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-
-
 @router.get("/api/audio/search")
 async def audio_search(q: str = Query(...), limit: int = Query(5, ge=1, le=20)):
     if not q.strip():
         raise HTTPException(422, "q must not be empty")
     t0 = time.monotonic()
     try:
-        async with _client(SEARCH_TIMEOUT) as c:
-            r = await c.get(f"{INVIDIOUS_API_URL}/api/v1/search",
-                            params={"q": q, "type": "video"})
-    except httpx.TimeoutException:
-        raise HTTPException(504, "upstream search timed out")
-    except httpx.HTTPError as e:
-        raise HTTPException(502, f"upstream search failed ({type(e).__name__})")
-    if not r.is_success:
-        raise HTTPException(502, f"upstream search returned HTTP {r.status_code}")
-    try:
-        data = r.json()
-    except ValueError:
-        data = None
-    if not isinstance(data, list):
-        raise HTTPException(502, "upstream search returned a non-list body")
-    results = []
-    for item in data:
-        if not isinstance(item, dict) or item.get("type", "video") != "video":
-            continue
-        vid = item.get("videoId") or ""
-        if not re.match(VIDEO_ID_PATTERN, vid):
-            continue
-        results.append({
-            "videoId": vid,
-            "title": item.get("title") or "",
-            "author": item.get("author") or "",
-            "authorId": item.get("authorId") or "",
-            "lengthSeconds": int(item.get("lengthSeconds") or 0),
-            "liveNow": bool(item.get("liveNow")),
-            "thumbnail": _thumb(vid, item.get("videoThumbnails")),
-        })
-        if len(results) >= limit:
-            break
+        res = await _get_core_client().search_videos(query=q, page=1, limit=limit)
+    except YtliteCoreError as exc:
+        raise _to_http_error(exc)
+    results = [
+        {
+            "videoId": t.video_id,
+            "title": t.title,
+            "author": t.author,
+            "authorId": t.author_id,
+            "lengthSeconds": t.length_seconds,
+            "liveNow": t.live_now,
+            "thumbnail": t.thumbnail,
+        }
+        for t in res.tracks
+    ]
     _log(f"search n={len(results)} limit={limit} ms={int((time.monotonic() - t0) * 1000)}")
     return {"results": results}
 
@@ -200,19 +249,12 @@ _cache = {}   # videoId -> (url, total, monotonic deadline)
 _locks = {}   # videoId -> asyncio.Lock (coalesces concurrent resolves)
 
 
-def _deadline(url):
-    now = time.monotonic()
-    deadline = now + CACHE_TTL
-    exp = (parse_qs(urlparse(url).query).get("expire") or [""])[0]
-    if exp.isdigit():
-        deadline = min(deadline, now + max(0.0, int(exp) - time.time() - URL_EXPIRY_MARGIN))
-    return deadline
-
-
 def invalidate(vid, url=None):
     hit = _cache.get(vid)
     if hit and (url is None or hit[0] == url):
         _cache.pop(vid, None)
+    if _core_client is not None:
+        _core_client.invalidate_audio_stream(vid, url)
 
 
 def _prune():
@@ -234,54 +276,17 @@ async def resolve(vid):
         hit = _cache.get(vid)
         if hit and hit[2] > time.monotonic():
             return hit[0], hit[1]
-        url, total = await _resolve_uncached(vid)
-        _cache[vid] = (url, total, _deadline(url))
-        return url, total
-
-
-async def _resolve_uncached(vid):
-    t0 = time.monotonic()
-    try:
-        async with _client(RESOLVE_TIMEOUT) as c:
-            r = await c.get(f"{INVIDIOUS_API_URL}/api/v1/videos/{vid}")
-            try:
-                data = r.json()
-            except ValueError:
-                data = None
-            if not r.is_success:
-                err = str((data or {}).get("error") or "") if isinstance(data, dict) else ""
-                if r.status_code == 404 or (r.status_code in (400, 500) and _UNAVAILABLE_RE.search(err)):
-                    raise HTTPException(404, "video not found or unavailable")
-                raise HTTPException(502, f"upstream resolve returned HTTP {r.status_code}")
-            if not isinstance(data, dict) or not data:
-                raise HTTPException(502, "upstream resolve returned an empty or non-object body")
-            if data.get("liveNow") or data.get("isUpcoming") or data.get("hlsUrl"):
-                raise HTTPException(422, "live, upcoming or HLS-only videos are not supported")
-            fmt = next((f for f in data.get("adaptiveFormats") or []
-                        if str((f or {}).get("itag")) == AUDIO_ITAG and f.get("url")), None)
-            if fmt is None:
-                raise HTTPException(404, "no itag 140 (audio/mp4 mp4a.40.2) stream for this video")
-            url = fmt["url"]
-            total = int(fmt.get("clen") or 0)
-            if total <= 0:
-                total = await _probe_total(c, url)
-    except httpx.TimeoutException:
-        raise HTTPException(504, "upstream resolve timed out")
-    except httpx.HTTPError as e:
-        raise HTTPException(502, f"upstream resolve failed ({type(e).__name__})")
-    _log(f"resolve id={vid} total={total} ms={int((time.monotonic() - t0) * 1000)}")
-    return url, total
-
-
-async def _probe_total(c, url):
-    """Total size when Invidious gave no clen: bytes=0-0 -> Content-Range */N."""
-    async with c.stream("GET", url, headers={"Range": "bytes=0-0"}) as r:
-        m = re.match(r"bytes \d+-\d+/(\d+)$", r.headers.get("content-range", ""))
-        if r.status_code == 206 and m:
-            return int(m.group(1))
-        if r.status_code == 200 and r.headers.get("content-length", "").isdigit():
-            return int(r.headers["content-length"])
-    raise HTTPException(502, "could not determine upstream audio size")
+        t0 = time.monotonic()
+        core = _get_core_client()
+        core.invalidate_audio_stream(vid)
+        try:
+            info = await core.resolve_audio_stream(vid)
+        except YtliteCoreError as exc:
+            raise _to_http_error(exc)
+        ttl = max(0.0, info.expires_at - time.time()) if info.expires_at else float(CACHE_TTL)
+        _cache[vid] = (info.url, info.content_length, time.monotonic() + ttl)
+        _log(f"resolve id={vid} total={info.content_length} ms={int((time.monotonic() - t0) * 1000)}")
+        return info.url, info.content_length
 
 
 # --- C. Range ------------------------------------------------------------------

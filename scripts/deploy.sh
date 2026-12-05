@@ -125,14 +125,16 @@ put() {
 
 if [[ "${TARGET}" == production && "${RUN_TESTS}" == 1 ]]; then
   log "pre-deploy sanity check"
-  python3 -m py_compile "${REPO_DIR}/webbox/src/middleware/main.py" || die "syntax check failed on main.py"
+  python3 -m py_compile "${REPO_DIR}/webbox/src/middleware/main.py" \
+    "${REPO_DIR}/webbox/src/middleware/audio_api.py" \
+    "${REPO_DIR}/ytlite_core"/*.py || die "syntax check failed"
 fi
 
 if (( BUILD )); then
   log "building ${IMAGE}"
   DOCKER_BUILDKIT=1 docker build \
     -f "${REPO_DIR}/webbox/BUILD/middleware/Dockerfile" \
-    -t "${IMAGE}" "${REPO_DIR}/webbox"
+    -t "${IMAGE}" "${REPO_DIR}"
 
   if [[ -n "${REMOTE}" ]]; then
     log "shipping image to ${REMOTE}"

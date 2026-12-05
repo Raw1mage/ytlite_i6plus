@@ -22,8 +22,29 @@ from urllib.parse import urlparse, parse_qs
 
 import uuid
 import re
+import sys
 
 from queue_manager import QueueManager
+
+try:
+    from ytlite_core import (
+        YtliteCoreClient,
+        YtliteCoreConfig,
+        YtliteCoreError,
+        extract_youtube_video_id,
+        normalize_thumb,
+    )
+except ImportError:
+    _repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    if os.path.isdir(os.path.join(_repo_root, "ytlite_core")) and _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+    from ytlite_core import (
+        YtliteCoreClient,
+        YtliteCoreConfig,
+        YtliteCoreError,
+        extract_youtube_video_id,
+        normalize_thumb,
+    )
 
 
 class SubscriptionsUnavailable(Exception):
@@ -68,7 +89,11 @@ async def lifespan(app: FastAPI):
     """
     task, reason = queue_manager.start_worker()
     print(f"[Startup] queue worker: {reason}", flush=True)
-    yield
+    try:
+        yield
+    finally:
+        await core_client.aclose()
+        await audio_api.aclose()
 
 
 # One container serves two public entries with shared data:
@@ -120,6 +145,12 @@ def redirect_to(request: Request, url: str, status_code: int = 307) -> RedirectR
 
 # Config
 INVIDIOUS_API_URL = os.getenv("INVIDIOUS_API_URL", "http://invidious:3000")
+core_client = YtliteCoreClient(
+    YtliteCoreConfig(
+        invidious_url=INVIDIOUS_API_URL,
+        enable_ytdlp_fallback=False,
+    )
+)
 # Public base URLs allowed to run the OAuth flow. The redirect URI is derived
 # from the incoming request (scheme via X-Forwarded-Proto from the NAS proxy,
 # Host as forwarded verbatim) and must match one of these exactly; there is no
@@ -293,47 +324,6 @@ def _root_path_context(request: Request) -> dict:
             "login_enabled": login_enabled(request)}
 
 templates = Jinja2Templates(directory="templates", context_processors=[_root_path_context])
-
-def normalize_thumb(video_id: str, thumb_url: str) -> str:
-    """
-    Ensure thumbnails are reachable externally by preferring YouTube CDN (hqdefault) when local-only URLs are detected.
-    Maxres 404s are common；hqdefault 比較穩定。
-    """
-    if not video_id:
-        return thumb_url or ''
-    if not thumb_url:
-        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-    if thumb_url.startswith('/') or 'invidious:3000' in thumb_url or 'localhost:1215' in thumb_url:
-        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-    return thumb_url or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-
-def extract_youtube_video_id(raw: str) -> str | None:
-    if not raw:
-        return None
-
-    text = raw.strip()
-    if not text:
-        return None
-
-    parsed = urlparse(text)
-    host = (parsed.netloc or "").lower()
-    path = (parsed.path or "").strip("/")
-
-    if host in {"youtu.be", "www.youtu.be"}:
-        candidate = path.split("/")[0] if path else ""
-        return candidate[:11] if len(candidate) >= 11 else None
-
-    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
-        if path == "watch":
-            candidate = parse_qs(parsed.query).get("v", [""])[0]
-            return candidate[:11] if len(candidate) >= 11 else None
-
-        parts = [p for p in path.split("/") if p]
-        if len(parts) >= 2 and parts[0] in {"shorts", "embed", "live", "v"}:
-            candidate = parts[1]
-            return candidate[:11] if len(candidate) >= 11 else None
-
-    return None
 
 # Shared cms platform credential, used ONLY for SHARED_GAUTH_BASE_URLS requests.
 # gauth.json is synced to user_db by scripts/deploy.sh and is read-only here.
@@ -974,43 +964,30 @@ async def search_page(request: Request, q: str):
 
     videos = []
     search_error = None
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.get(
-                f"{INVIDIOUS_API_URL}/api/v1/search",
-                params={"q": q, "type": "video", "sort_by": "relevance"}
-            )
-            data, up_err = classify_upstream(resp, expect_list=True)
-            if up_err:
-                print(f"[search] q='{q}' status=UPSTREAM_FAIL http={resp.status_code} detail={up_err}")
-                return templates.TemplateResponse(
-                    request, "results.html",
-                    {"query": q, "videos": [], "logged_in": logged_in, "error": up_err})
-
-            print(f"[search] q='{q}' status=ok items={len(data)}")
-            for item in data:
-                if 'videoId' not in item or 'title' not in item:
-                    continue
-                
-                # Block Check
-                if item.get('authorId') in blocklist: continue
-
-                thumbnails = item.get('videoThumbnails', [])
-                thumb = normalize_thumb(item.get('videoId', ''), thumbnails[0].get('url', '') if thumbnails else '')
-
-                videos.append({
-                    "id": item['videoId'],
-                    "title": item['title'],
-                    "uploader": item.get('author', 'Unknown'),
-                    "channel_id": item.get('authorId', ''),
-                    "thumbnail": thumb,
-                    "view_count": item.get('viewCount', 0)
-                })
-        except Exception as e:
-            print(f"[search] q='{q}' status=EXCEPTION "
-                  f"error_type={type(e).__name__} detail={scrub_secrets(e)}")
-            search_error = f"上游服務連線失敗（{type(e).__name__}）"
-            videos = []
+    try:
+        res = await core_client.search_videos(query=q, page=1, limit=50, sort_by="relevance")
+        print(f"[search] q='{q}' status=ok items={len(res.tracks)}")
+        for item in res.tracks:
+            if item.author_id in blocklist:
+                continue
+            videos.append({
+                "id": item.video_id,
+                "title": item.title,
+                "uploader": item.author or "Unknown",
+                "channel_id": item.author_id,
+                "thumbnail": item.thumbnail,
+                "view_count": item.view_count,
+                "lengthSeconds": item.length_seconds,
+            })
+    except YtliteCoreError as e:
+        print(f"[search] q='{q}' status=UPSTREAM_FAIL detail={scrub_secrets(e)}")
+        search_error = f"上游影片服務暫時不可用（{type(e).__name__}）"
+        videos = []
+    except Exception as e:
+        print(f"[search] q='{q}' status=EXCEPTION "
+              f"error_type={type(e).__name__} detail={scrub_secrets(e)}")
+        search_error = f"上游服務連線失敗（{type(e).__name__}）"
+        videos = []
 
     return templates.TemplateResponse(
         request, "results.html",
@@ -1050,124 +1027,92 @@ async def playlist_page(request: Request, list: str):
 @app.get("/api/playlist/{playlistId}")
 async def get_playlist_details(playlistId: str):
     """
-    Fetch full playlist details from Invidious.
+    Fetch full playlist details via ytlite_core.
     """
-    async with httpx.AsyncClient() as client:
-        try:
-            url = f"{INVIDIOUS_API_URL}/api/v1/playlists/{playlistId}"
-            resp = await client.get(url)
-            data = resp.json()
-            
-            videos = []
-            for item in data.get('videos', []):
-                 thumb = normalize_thumb(item.get('videoId', ''), item.get('videoThumbnails', [{}])[0].get('url', ''))
-                 videos.append({
-                     "id": item.get('videoId'),
-                     "title": item.get('title'),
-                     "uploader": item.get('author'),
-                     "channel_id": data.get('authorId'), # Usually playlist author
-                     "thumbnail": thumb,
-                     "view_count": item.get('index', 0) # Index in playlist
-                 })
-            
-            info = {
-                "title": data.get('title'),
-                "author": data.get('author'),
-                "authorId": data.get('authorId'),
-                "description": data.get('description', ''),
-                "viewCount": data.get('viewCount', 0),
-                "updated": data.get('updated', ''),
-                "videoCount": data.get('videoCount', 0),
-                "thumbnail": data.get('playlistThumbnail'),
-                "videos": videos
+    try:
+        pl = await core_client.get_playlist_details(playlistId)
+        videos = [
+            {
+                "id": item.video_id,
+                "title": item.title,
+                "uploader": item.author,
+                "channel_id": item.author_id or pl.author_id,
+                "thumbnail": item.thumbnail,
+                "view_count": item.index if item.index is not None else idx,
+                "lengthSeconds": item.length_seconds,
             }
-            return info
-        except Exception as e:
-            print(f"playlist_details error: {e}")
-            return {"error": str(e)}
+            for idx, item in enumerate(pl.tracks)
+        ]
+        return {
+            "title": pl.title,
+            "author": pl.author,
+            "authorId": pl.author_id,
+            "description": pl.description,
+            "viewCount": pl.view_count,
+            "updated": pl.updated,
+            "videoCount": pl.video_count,
+            "thumbnail": pl.thumbnail,
+            "videos": videos,
+        }
+    except Exception as e:
+        print(f"playlist_details error: {e}")
+        return {"error": str(e)}
 
 
 @app.get("/api/channel/{channelId}")
 async def get_channel_details(channelId: str):
     """
-    Fetch full channel details from Invidious.
+    Fetch full channel details via ytlite_core.
     """
-    async with httpx.AsyncClient() as client:
-        try:
-            url = f"{INVIDIOUS_API_URL}/api/v1/channels/{channelId}"
-            resp = await client.get(url)
-            data = resp.json()
-            
-            # Process videos
-            videos = []
-            for item in data.get('latestVideos', []):
-                thumb = normalize_thumb(item.get('videoId', ''), item.get('videoThumbnails', [{}])[0].get('url', ''))
-                videos.append({
-                    "id": item.get('videoId'),
-                    "title": item.get('title', ''),
-                    "uploader": data.get('author', ''),
-                    "channel_id": channelId,
-                    "thumbnail": thumb,
-                    "view_count": item.get('viewCount', 0),
-                    "published": item.get('publishedText', '')
-                })
-
-            # Extract Profile Info
-            banner = None
-            if data.get('authorBanners'):
-                banner = data['authorBanners'][0]['url']
-            
-            avatar = ""
-            if data.get('authorThumbnails'):
-                avatar = data['authorThumbnails'][-1]['url'] # High res
-
-            info = {
-                "title": data.get('author'),
-                "id": data.get('authorId'),
-                "description": data.get('description'),
-                "subCount": data.get('subCount', 0),
-                "totalViews": data.get('totalViews', 0),
-                "banner": banner,
-                "avatar": avatar,
-                "videos": videos
+    try:
+        ch = await core_client.get_channel_details(channelId)
+        videos = [
+            {
+                "id": item.video_id,
+                "title": item.title,
+                "uploader": item.author or ch.title,
+                "channel_id": item.author_id or ch.channel_id,
+                "thumbnail": item.thumbnail,
+                "view_count": item.view_count,
+                "published": item.published_text,
+                "lengthSeconds": item.length_seconds,
             }
-            return info
-        except Exception as e:
-            print(f"channel_details error: {e}")
-            return {"error": str(e)}
+            for item in ch.videos
+        ]
+        return {
+            "title": ch.title,
+            "id": ch.channel_id,
+            "description": ch.description,
+            "subCount": ch.subscriber_count,
+            "totalViews": ch.total_views,
+            "banner": ch.banner,
+            "avatar": ch.avatar,
+            "videos": videos,
+        }
+    except Exception as e:
+        print(f"channel_details error: {e}")
+        return {"error": str(e)}
 
 @app.get("/api/channel/{channelId}/playlists")
 async def get_channel_playlists(channelId: str):
     """
-    Fetch playlists of a channel.
+    Fetch playlists of a channel via ytlite_core.
     """
-    async with httpx.AsyncClient() as client:
-        try:
-            # Invidious often paginates, but /playlists usually returns first batch
-            url = f"{INVIDIOUS_API_URL}/api/v1/channels/{channelId}/playlists"
-            resp = await client.get(url)
-            data = resp.json()
-            
-            playlists = []
-            if isinstance(data, dict) and data.get('playlists'):
-                 items = data['playlists']
-            elif isinstance(data, list):
-                 items = data
-            else:
-                 items = []
-                 
-            for item in items:
-                # Basic normalization
-                playlists.append({
-                    "id": item.get('playlistId'),
-                    "title": item.get('title'),
-                    "thumbnail": item.get('playlistThumbnail') or '',
-                    "count": item.get('videoCount', 0)
-                })
-            return {"playlists": playlists}
-        except Exception as e:
-            print(f"channel_playlists error: {e}")
-            return {"playlists": [], "error": str(e)}
+    try:
+        items = await core_client.get_channel_playlists(channelId)
+        playlists = [
+            {
+                "id": item.playlist_id,
+                "title": item.title,
+                "thumbnail": item.thumbnail,
+                "count": item.video_count,
+            }
+            for item in items
+        ]
+        return {"playlists": playlists}
+    except Exception as e:
+        print(f"channel_playlists error: {e}")
+        return {"playlists": [], "error": str(e)}
 
 @app.get("/api/channel_videos")
 async def channel_videos(channelId: str):

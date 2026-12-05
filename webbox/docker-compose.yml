@@ -58,14 +58,15 @@ services:
   # 3. YT Lite Middleware (The Brain & Skin)
   middleware:
     build:
-      context: .
-      dockerfile: BUILD/middleware/Dockerfile
+      context: ..
+      dockerfile: webbox/BUILD/middleware/Dockerfile
     container_name: ytlite
     restart: unless-stopped
     ports:
       - "1214:8080" # Web interface
     volumes:
       - ./src/middleware:/app
+      - ../ytlite_core:/app/ytlite_core:ro
       - /opt/ytlite_v3/user_db:/app/data
     environment:
       INVIDIOUS_API_URL: http://invidious:3000 # Internal Docker network
